@@ -1,5 +1,5 @@
 # Part 8: Network and Protocol
-Signals: http, https, fetch, axios, reqwest, urllib, httpx, grpc, rpc, socket, tcp, udp, tls, ssl, keep[-_]?alive, pool, timeout, retry, backoff, jitter, compress, gzip, brotli, zstd, protobuf, json, serialize, deserialize, marshal, unmarshal, websocket, sse, event_?source, cache[-_]?control, etag, if[-_]?none[-_]?match, nodelay, singleflight, hedge, poll, webhook
+Signals: http, https, fetch, axios, reqwest, urllib, httpx, grpc, rpc, socket, tcp, udp, tls, ssl, keep[-_]?alive, pool, timeout, retry, backoff, jitter, compress*, gzip, brotli, zstd, protobuf, json, serializ*, deserializ*, marshal, unmarshal, websocket, sse, event_?source, cache[-_]?control, etag, if[-_]?none[-_]?match, nodelay, singleflight, hedge, poll, webhook
 Path signals: net, http, api, client, server, rpc, grpc, proto, proxy, gateway, webhook, transport, socket, fetch
 
 #### When to use this file
@@ -15,7 +15,7 @@ Reach for this file when code makes outbound HTTP/RPC/socket calls, serves netwo
 - Distinguish deployment/topology facts not visible in source (region placement, CDN edge config) as `open` / `needs_validation` or `holds_if`.
 ```
 
-## Round trips, pooling, and transport performance classes (subagent_type: `general`)
+## Round trips, pooling, and transport performance classes
 Signals: fetch, http, client, request, pool, keepalive, keep_alive, connection, socket, tcp, nodelay, tls, ssl, handshake, resumption, http2, multiplex, pipeline, hol, queue
 
 **[8.1] Round trips and chatty protocols**
@@ -33,8 +33,8 @@ A full cryptographic handshake costs round trips and asymmetric cryptography. Lo
 **[8.12] Head-of-line blocking**
 When ordered delivery forces later items to wait behind a slow or lost earlier one, a single delay stalls everything queued behind it. Look for a single connection or a single ordered queue carrying unrelated traffic, for one slow request stalling a pipelined connection, and for large low-priority transfers sharing a channel with small urgent ones.
 
-## Payloads, serialisation, streaming, and caching performance classes (subagent_type: `general`)
-Signals: payload, json, protobuf, msgpack, cbor, serialize, deserialize, encode, decode, marshal, compress, gzip, brotli, zstd, stream, backpressure, cache_control, etag, last_modified, if_none_match, vary, cdn, paginate
+## Payloads, serialisation, streaming, and caching performance classes
+Signals: payload, json, protobuf, msgpack, cbor, serializ*, deserializ*, encode, decode, marshal, compress*, gzip, brotli, zstd, stream, backpressure, cache_control, etag, last_modified, if_none_match, vary, cdn, paginat*
 
 **[8.4] Payload size and compression**
 Bytes sent cost bandwidth, time, and serialisation work at both ends. Look for responses that include fields the client never reads, for unpaginated lists, for uncompressed text payloads of significant size, for compression applied to data that is tiny or already compressed, and for an algorithm or level ill-matched to the case (slow and dense for live traffic, or fast and loose for archival).
@@ -48,7 +48,7 @@ A sender that outpaces its receiver must buffer, drop, or slow down. Look for pr
 **[8.10] HTTP caching and conditional requests**
 The protocol's own caching machinery avoids both computation and transfer. Look for responses that could carry `Cache-Control` headers and do not, for static or slowly changing resources served without validators (`ETag`, `Last-Modified`), for clients that never issue conditional requests (`If-None-Match`, `If-Modified-Since`), and for content that could be served from an edge cache and is instead generated at the origin every time.
 
-## Coalescing, retries, push vs poll, and tail latency performance classes (subagent_type: `general`)
+## Coalescing, retries, push vs poll, and tail latency performance classes
 Signals: coalesce, singleflight, dedup, timeout, deadline, retry, backoff, jitter, idempotent, hedge, tail, poll, setinterval, sse, websocket, webhook, subscribe, region, latency
 
 **[8.7] Request coalescing and deduplication**
@@ -60,7 +60,7 @@ Missing timeouts let slow dependencies exhaust resources, and naive retries mult
 **[8.13] Push versus poll**
 Polling for changes wastes requests when nothing has changed and adds delay when something has. Look for clients polling on a timer for status, for services polling each other for work, and for short polling intervals chosen to mask the delay. Server-sent events, WebSockets, long polling, webhooks, or queue subscriptions deliver changes as they occur.
 
-## More performance classes (subagent_type: `general`)
+## More performance classes
 
 **[8.9] Hedging and tail tolerance**
 Signals: hedge, fanout, fan_out, tail, p99, replica, backup_request, slow_backend

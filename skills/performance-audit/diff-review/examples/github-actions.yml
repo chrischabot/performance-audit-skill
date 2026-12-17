@@ -1,6 +1,6 @@
 # Example GitHub Actions workflow for performance diff review on pull requests.
-# Copy to .github/workflows/performance-diff-review.yml and configure your pinned
-# skill copy and agent CLI credentials.
+# Copy to .github/workflows/performance-diff-review.yml, pin SKILL_SHA and your
+# agent CLI version, and configure your model provider secret.
 
 name: Performance diff review
 
@@ -17,6 +17,11 @@ jobs:
   perf-diff-review:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      # Replace with the exact 40-character commit SHA of performance-audit-skill you reviewed.
+      SKILL_SHA: "REPLACE_WITH_PINNED_40_CHAR_COMMIT_SHA"
+      # Replace with a pinned version of your chosen read-only agent CLI.
+      CLAUDE_CODE_VERSION: "REPLACE_WITH_PINNED_VERSION"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,9 +31,17 @@ jobs:
         with:
           node-version: 22
 
-      - name: Clone pinned performance-audit-skill
+      - name: Fetch pinned performance-audit-skill
         run: |
-          git clone --depth 1 https://github.com/chrischabot/performance-audit-skill.git /tmp/performance-audit-skill
+          mkdir -p /tmp/performance-audit-skill
+          git -C /tmp/performance-audit-skill init
+          git -C /tmp/performance-audit-skill remote add origin https://github.com/chrischabot/performance-audit-skill.git
+          git -C /tmp/performance-audit-skill fetch --depth 1 origin "$SKILL_SHA"
+          git -C /tmp/performance-audit-skill checkout --detach FETCH_HEAD
+
+      - name: Install pinned agent CLI
+        run: |
+          npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
 
       - name: Build performance diff review packet
         id: packet
@@ -51,22 +64,84 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
-          # Replace with your approved read-only agent CLI (Claude Code, OpenCode, Codex, etc.)
-          claude -p "$(cat /tmp/perf-diff/packet.md)" \
+          # Pass the packet on stdin so large diffs never hit Linux MAX_ARG_STRLEN limits.
+          claude -p - \
             --tools Read,Grep,Glob \
             --permission-mode dontAsk \
-            --output-format json > /tmp/perf-diff/reply.json
+            --output-format json < /tmp/perf-diff/packet.md > /tmp/perf-diff/reply.json
 
-      - name: Gate and emit reports
+      - name: Gate and optional second check
+        id: gate
         if: steps.packet.outputs.exit_code == '0'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
-          node /tmp/performance-audit-skill/skills/performance-audit/diff-review/gate.cjs \
+          SKILL=/tmp/performance-audit-skill/skills/performance-audit
+          set +e
+          node "$SKILL/diff-review/gate.cjs" \
             --input /tmp/perf-diff/reply.json \
             --meta /tmp/perf-diff/meta.json \
             --repo . \
             --fail-on high \
             --min-confidence medium \
+            --packet /tmp/perf-diff/packet.md \
+            --check-packet /tmp/perf-diff/check.md \
             --markdown /tmp/perf-diff/comment.md \
             --sarif /tmp/perf-diff/perf-diff.sarif \
             --json /tmp/perf-diff/result.json \
             --github-annotations
+          code=$?
+          set -e
+          if [ "$code" -eq 3 ]; then
+            claude -p - \
+              --tools Read,Grep,Glob \
+              --permission-mode dontAsk \
+              --output-format json < /tmp/perf-diff/check.md > /tmp/perf-diff/verdicts.json
+            set +e
+            node "$SKILL/diff-review/gate.cjs" \
+              --input /tmp/perf-diff/reply.json \
+              --meta /tmp/perf-diff/meta.json \
+              --repo . \
+              --fail-on high \
+              --min-confidence medium \
+              --verdicts /tmp/perf-diff/verdicts.json \
+              --markdown /tmp/perf-diff/comment.md \
+              --sarif /tmp/perf-diff/perf-diff.sarif \
+              --json /tmp/perf-diff/result.json \
+              --github-annotations
+            code=$?
+            set -e
+          fi
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+
+      - name: Post PR comment
+        if: always() && steps.packet.outputs.exit_code == '0' && hashFiles('/tmp/perf-diff/comment.md') != ''
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("fs");
+            const body = fs.readFileSync("/tmp/perf-diff/comment.md", "utf8");
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });
+
+      - name: Upload SARIF
+        if: always() && steps.packet.outputs.exit_code == '0' && hashFiles('/tmp/perf-diff/perf-diff.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: /tmp/perf-diff/perf-diff.sarif
+
+      - name: Upload diff review artifacts
+        if: always() && steps.packet.outputs.exit_code == '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-diff-review
+          path: /tmp/perf-diff/
+          retention-days: 14
+
+      - name: Enforce gate exit status
+        if: steps.packet.outputs.exit_code == '0'
+        run: exit "${{ steps.gate.outputs.exit_code }}"

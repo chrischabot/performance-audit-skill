@@ -1,4 +1,5 @@
 # Example GitLab CI job for performance diff review on merge requests.
+# Pin SKILL_SHA and CLAUDE_CODE_VERSION before enabling in production.
 
 performance-diff-review:
   stage: test
@@ -7,29 +8,58 @@ performance-diff-review:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
   variables:
     GIT_DEPTH: "0"
+    SKILL_SHA: "REPLACE_WITH_PINNED_40_CHAR_COMMIT_SHA"
+    CLAUDE_CODE_VERSION: "REPLACE_WITH_PINNED_VERSION"
   script:
-    - git clone --depth 1 https://github.com/chrischabot/performance-audit-skill.git /tmp/performance-audit-skill
-    - mkdir -p /tmp/perf-diff
+    - mkdir -p /tmp/performance-audit-skill /tmp/perf-diff
+    - git -C /tmp/performance-audit-skill init
+    - git -C /tmp/performance-audit-skill remote add origin https://github.com/chrischabot/performance-audit-skill.git
+    - git -C /tmp/performance-audit-skill fetch --depth 1 origin "$SKILL_SHA"
+    - git -C /tmp/performance-audit-skill checkout --detach FETCH_HEAD
+    - npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
     - |
+      SKILL=/tmp/performance-audit-skill/skills/performance-audit
       set +e
-      node /tmp/performance-audit-skill/skills/performance-audit/diff-review/build-packet.cjs \
+      node "$SKILL/diff-review/build-packet.cjs" \
         --repo . --out /tmp/perf-diff/packet.md --meta /tmp/perf-diff/meta.json
       code=$?
       set -e
       if [ "$code" -eq 10 ]; then echo "Nothing reviewable changed"; exit 0; fi
       if [ "$code" -ne 0 ]; then exit "$code"; fi
     - |
-      # Invoke your read-only agent CLI to produce /tmp/perf-diff/reply.json
-      claude -p "$(cat /tmp/perf-diff/packet.md)" --tools Read,Grep,Glob --permission-mode dontAsk --output-format json > /tmp/perf-diff/reply.json
+      # Pass packet via stdin to avoid argv length limits on large diffs.
+      claude -p - --tools Read,Grep,Glob --permission-mode dontAsk --output-format json < /tmp/perf-diff/packet.md > /tmp/perf-diff/reply.json
     - |
-      node /tmp/performance-audit-skill/skills/performance-audit/diff-review/gate.cjs \
+      SKILL=/tmp/performance-audit-skill/skills/performance-audit
+      set +e
+      node "$SKILL/diff-review/gate.cjs" \
         --input /tmp/perf-diff/reply.json \
         --meta /tmp/perf-diff/meta.json \
         --repo . \
         --fail-on high \
+        --min-confidence medium \
+        --packet /tmp/perf-diff/packet.md \
+        --check-packet /tmp/perf-diff/check.md \
         --markdown perf-comment.md \
         --codequality gl-perf-codequality.json \
         --json perf-result.json
+      code=$?
+      set -e
+      if [ "$code" -eq 3 ]; then
+        claude -p - --tools Read,Grep,Glob --permission-mode dontAsk --output-format json < /tmp/perf-diff/check.md > /tmp/perf-diff/verdicts.json
+        node "$SKILL/diff-review/gate.cjs" \
+          --input /tmp/perf-diff/reply.json \
+          --meta /tmp/perf-diff/meta.json \
+          --repo . \
+          --fail-on high \
+          --min-confidence medium \
+          --verdicts /tmp/perf-diff/verdicts.json \
+          --markdown perf-comment.md \
+          --codequality gl-perf-codequality.json \
+          --json perf-result.json
+      else
+        exit "$code"
+      fi
   artifacts:
     when: always
     reports:

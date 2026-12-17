@@ -34,16 +34,17 @@ const MAX_HOTPATH_FLOWS = 25;
 const MAX_ENTRY_GROUPS = 25;
 
 // Commits naming past performance fixes for --history lens.
-const PERF_COMMIT_RE = /\b(perf|performance|optimi[sz]e|speedup|faster|slow|latency|throughput|n\+1|quadratic|o\(n\^2\)|memory leak|memleak|oom|alloc|gc pause|cache stampede|index|full table scan|connection pool|backpressure|event loop|bottleneck|bundle size|cold start)\b/i;
+const PERF_COMMIT_RE = /\b(perf|performance|optimi[sz]\w*|speedup|speed[- ]up|faster|slow\w*|latency|throughput|n\+1|quadratic|o\(n\^?2\)|memory leak|memleak|oom|allocat\w*|gc pause|cach(?:e|ing)\b|stampede|(?:missing|add|composite|db|sql)\s+index|table scan|connection pool|backpressure|event loop|bottleneck|bundle size|cold[- ]start|batch(?:ing|ed)?|timeout|pool(?:ing)?|stream(?:ing)?)\b/i;
 const PERF_INVARIANT_RE = /\b(must|never|always|only|invariant|guarantee|budget|slo|sla|under \d+\s?(ms|mb|kb|s)|p99|p95|zero[- ]alloc|bounded)\b/i;
 const PERF_TOPIC_RE = /\b(latency|throughput|memory|heap|rss|alloc|query|queries|index|cache|timeout|queue|backpressure|bundle|startup|cold[- ]start|event loop|lock|pool|p99|p95|ms|mb|kb|o\(n|n\+1|streaming)\b/i;
+const HISTORY_SNIPPET_BYTES = 2000;
 
 function parseArgs(argv) {
   const opts = {
     report: null, plan: null, out: null, repo: null, context: [], budget: 60, maxItems: 40, maxBytes: 60000,
     unresolved: null, hotpathInventory: false, hotpathFlows: null, entryInventory: false, entryUnits: 15, entryGroups: null,
     variants: false, variantSeverity: "medium", maxVariants: 10, history: false, chains: false,
-    checkPackets: null, checkSeverity: "high", verdicts: null, known: [], orgContext: null, instructions: null,
+    checkPackets: null, checkSeverity: "low", verdicts: null, known: [], orgContext: null, instructions: null,
     packets: null, replies: null, help: false,
   };
   const values = {
@@ -68,7 +69,13 @@ function parseArgs(argv) {
     if (a === "--context" || a === "--known") opts[values[a]].push(v);
     else opts[values[a]] = v;
   }
-  for (const k of ["budget", "maxItems", "maxBytes", "entryUnits", "maxVariants"]) opts[k] = Number(opts[k]);
+  for (const [flag, k] of [["--budget", "budget"], ["--max-items", "maxItems"], ["--max-bytes", "maxBytes"], ["--entry-units", "entryUnits"], ["--max-variants", "maxVariants"]]) {
+    const n = Number(opts[k]);
+    if (!Number.isInteger(n) || n < 1) throw new Error(`${flag} must be a positive integer`);
+    opts[k] = n;
+  }
+  if (!gate.SEVERITIES.includes(opts.variantSeverity)) throw new Error(`--variant-severity: one of ${gate.SEVERITIES.join(", ")}`);
+  if (!gate.SEVERITIES.includes(opts.checkSeverity)) throw new Error(`--check-severity: one of ${gate.SEVERITIES.join(", ")}`);
   if (!opts.report) throw new Error("--report is required");
   if (!opts.out) throw new Error("--out is required");
   return opts;
@@ -99,8 +106,15 @@ function historySeeds(repo, max = 15) {
     let diff = "";
     try { diff = gitTarget(repo, ["show", "--stat", "--patch", "-U2", row.sha], { maxBuffer: 4 * 1024 * 1024 }).toString("utf8"); }
     catch (_) { continue; }
-    const lines = diff.split("\n").slice(0, 35).join("\n");
-    seeds.push({ id: `H-${String(seeds.length + 1).padStart(3, "0")}`, sha: row.sha.slice(0, 12), subject: row.subject, snippet: lines });
+    const outLines = [];
+    let snippetBytes = 0;
+    for (const line of diff.split("\n")) {
+      const lb = Buffer.byteLength(line) + 1;
+      if (outLines.length > 0 && snippetBytes + lb > HISTORY_SNIPPET_BYTES) break;
+      outLines.push(line);
+      snippetBytes += lb;
+    }
+    seeds.push({ id: `H-${String(seeds.length + 1).padStart(3, "0")}`, sha: row.sha.slice(0, 12), subject: row.subject, snippet: outLines.join("\n") });
     if (seeds.length >= max) break;
   }
   return { commits: rows.length, seeds, reason: seeds.length ? null : (shallow ? "shallow clone (no matching perf commit)" : "no performance-fix commits found") };
@@ -165,7 +179,7 @@ function writePackets(opts) {
   if (opts.hotpathInventory) {
     const instr = classes.withParts(fs.readFileSync(path.join(__dirname, "hotpath-inventory.md"), "utf8"), { MARKER: HOTPATH_MARKER, BUDGET: opts.budget }, skillDir);
     const unitList = (plan ? plan.units : []).map((u) => `- \`${u.id}\`: ${u.files.join(", ")}`).join("\n");
-    const prompt = `${instr.trim()}\n\n${HOTPATH_MARKER}\n\n## Scope\n${planner.scopeText(scope)}\n\n## Units\n${unitList}\n\n## Index of findings\n${indexMarkdown(allKnown)}\n`;
+    const prompt = `${instr.trim()}\n\n${HOTPATH_MARKER}\n\n## Scope\n${planner.scopeText(scope)}\n\n## Units\n${unitList}\n\n## Index of findings\n${indexMarkdown(allKnown)}\n\n${gate.endMarker(HOTPATH_MARKER)}\n`;
     fs.writeFileSync(path.join(outDir, "h000.md"), prompt, "utf8");
     writeItemsMeta({ kind: "hotpath-inventory", packets: ["h000.md"] });
     return { kind: "hotpath-inventory", packets: 1 };
@@ -174,18 +188,22 @@ function writePackets(opts) {
   // 2. Hot-path flow audits
   if (opts.hotpathFlows) {
     const obj = gate.extractObject(fs.readFileSync(opts.hotpathFlows, "utf8"), "flows", "hotpath-inventory");
+    const totalFlows = obj.flows.length;
     const flows = obj.flows.slice(0, MAX_HOTPATH_FLOWS);
+    const flowsDropped = Math.max(0, totalFlows - flows.length);
     const instr = classes.withParts(fs.readFileSync(path.join(__dirname, "hotpath-flow.md"), "utf8"), { MARKER: HOTPATH_MARKER, BUDGET: opts.budget }, skillDir);
     const hotClasses = `## Hot-path performance classes\n\n${classes.render(classes.HOTPATH, skillDir)}`;
     const candRules = classes.candidateRules(skillDir);
     const packets = [];
     flows.forEach((flow, idx) => {
       const name = `f${String(idx + 1).padStart(3, "0")}.md`;
-      const prompt = `${instr.trim()}\n\n${candRules}\n\n${hotClasses}\n\n${HOTPATH_MARKER}\n\n## Assigned hot path\n${JSON.stringify(flow, null, 2)}\n\n## Index of findings\n${indexMarkdown(allKnown)}\n`;
+      const flowJson = JSON.stringify(flow, null, 2);
+      const fence = gate.fenceFor(flowJson);
+      const prompt = `${instr.trim()}\n\n${candRules}\n\n${hotClasses}\n\n${HOTPATH_MARKER}\n\n## Assigned hot path\n${fence}json\n${flowJson}\n${fence}\n\n## Index of findings\n${indexMarkdown(allKnown)}\n\n${gate.endMarker(HOTPATH_MARKER)}\n`;
       fs.writeFileSync(path.join(outDir, name), prompt, "utf8");
       packets.push(name);
     });
-    writeItemsMeta({ kind: "hotpath", packets, flows: flows.length });
+    writeItemsMeta({ kind: "hotpath", packets, flows: flows.length, flows_total: totalFlows, ...(flowsDropped ? { flows_dropped: flowsDropped } : {}) });
     return { kind: "hotpath", packets: packets.length };
   }
 
@@ -198,7 +216,7 @@ function writePackets(opts) {
       const slice = allUnits.slice(i, i + opts.entryUnits);
       const name = `e${String(packets.length + 1).padStart(3, "0")}.md`;
       const body = slice.map((u) => `- \`${u.id}\`: ${u.files.join(", ")}`).join("\n");
-      fs.writeFileSync(path.join(outDir, name), `${instr.trim()}\n\n${ENTRY_MARKER}\n\n## Units to inventory\n${body}\n`, "utf8");
+      fs.writeFileSync(path.join(outDir, name), `${instr.trim()}\n\n${ENTRY_MARKER}\n\n## Units to inventory\n${body}\n\n${gate.endMarker(ENTRY_MARKER)}\n`, "utf8");
       packets.push(name);
     }
     writeItemsMeta({ kind: "entry-inventory", packets });
@@ -212,11 +230,14 @@ function writePackets(opts) {
       ? fs.readdirSync(opts.entryGroups).filter((f) => /\.(json|txt|md)$/.test(f) && !/^run-agents\./.test(f)).sort().map((f) => path.join(opts.entryGroups, f))
       : [opts.entryGroups];
     const entries = [];
+    const unreadable = [];
     for (const f of files) {
       try {
         const obj = gate.extractObject(fs.readFileSync(f, "utf8"), "entries", "entry-inventory");
         entries.push(...obj.entries);
-      } catch (_) { /* skip unreadable */ }
+      } catch (err) {
+        unreadable.push({ file: path.basename(f), error: err.message });
+      }
     }
     const byKind = new Map();
     for (const e of entries) {
@@ -228,6 +249,8 @@ function writePackets(opts) {
     const candRules = classes.candidateRules(skillDir);
     const ordinary = classes.reviewerSection(skillDir);
     const packets = [];
+    const totalGroups = byKind.size;
+    const groupsDropped = Math.max(0, totalGroups - MAX_ENTRY_GROUPS);
     for (const [kind, group] of [...byKind.entries()].slice(0, MAX_ENTRY_GROUPS)) {
       const safeguardCounts = new Map();
       for (const e of group) for (const s of (e.safeguards || [])) safeguardCounts.set(s, (safeguardCounts.get(s) || 0) + 1);
@@ -236,10 +259,20 @@ function writePackets(opts) {
       if (!flagged.length) continue;
       const name = `g${String(packets.length + 1).padStart(3, "0")}.md`;
       const payload = { kind, total_peers: group.length, common_safeguards: commonSafeguards, outliers_and_flagged: flagged, all_peers: group };
-      fs.writeFileSync(path.join(outDir, name), `${instr.trim()}\n\n${candRules}\n\n${ordinary}\n\n${ENTRY_MARKER}\n\n## Peer group\n${JSON.stringify(payload, null, 2)}\n\n## Index of findings\n${indexMarkdown(allKnown)}\n`, "utf8");
+      const payloadJson = JSON.stringify(payload, null, 2);
+      const fence = gate.fenceFor(payloadJson);
+      fs.writeFileSync(path.join(outDir, name), `${instr.trim()}\n\n${candRules}\n\n${ordinary}\n\n${ENTRY_MARKER}\n\n## Peer group\n${fence}json\n${payloadJson}\n${fence}\n\n## Index of findings\n${indexMarkdown(allKnown)}\n\n${gate.endMarker(ENTRY_MARKER)}\n`, "utf8");
       packets.push(name);
     }
-    writeItemsMeta({ kind: "entry", packets, groups: packets.length, reason: packets.length ? null : "no entry-point outliers or cost flags" });
+    writeItemsMeta({
+      kind: "entry",
+      packets,
+      groups: packets.length,
+      groups_total: totalGroups,
+      ...(groupsDropped ? { groups_dropped: groupsDropped } : {}),
+      ...(unreadable.length ? { unreadable_inventories: unreadable } : {}),
+      reason: packets.length ? null : "no entry-point outliers or cost flags",
+    });
     return { kind: "entry", packets: packets.length };
   }
 
@@ -255,7 +288,9 @@ function writePackets(opts) {
       for (let i = 0; i < hist.seeds.length && packets.length < 3; i += 5) {
         const batch = hist.seeds.slice(i, i + 5);
         const name = `h${String(packets.length + 1).padStart(3, "0")}.md`;
-        fs.writeFileSync(path.join(outDir, name), `${instr.trim()}\n\n${candRules}\n\n${ordinary}\n\n${DATA_MARKER}\n\n## Your bottleneck (past performance fixes)\n${JSON.stringify(batch, null, 2)}\n\n## Index of findings\n${indexMarkdown(allKnown)}\n`, "utf8");
+        const batchJson = JSON.stringify(batch, null, 2);
+        const fence = gate.fenceFor(batchJson);
+        fs.writeFileSync(path.join(outDir, name), `${instr.trim()}\n\n${candRules}\n\n${ordinary}\n\n${DATA_MARKER}\n\n## Your bottleneck (past performance fixes)\n${fence}json\n${batchJson}\n${fence}\n\n## Index of findings\n${indexMarkdown(allKnown)}\n\n${gate.endMarker(DATA_MARKER)}\n`, "utf8");
         packets.push(name);
       }
     }
@@ -278,7 +313,9 @@ function writePackets(opts) {
       const ordinary = classes.reviewerSection(skillDir);
       eligible.forEach((seed, idx) => {
         const name = `v${String(idx + 1).padStart(3, "0")}.md`;
-        fs.writeFileSync(path.join(outDir, name), `${instr.trim()}\n\n${candRules}\n\n${ordinary}\n\n${DATA_MARKER}\n\n## Your bottleneck\n${JSON.stringify(seed, null, 2)}\n\n## Index of findings\n${indexMarkdown(allKnown)}\n`, "utf8");
+        const seedJson = JSON.stringify(seed, null, 2);
+        const fence = gate.fenceFor(seedJson);
+        fs.writeFileSync(path.join(outDir, name), `${instr.trim()}\n\n${candRules}\n\n${ordinary}\n\n${DATA_MARKER}\n\n## Your bottleneck\n${fence}json\n${seedJson}\n${fence}\n\n## Index of findings\n${indexMarkdown(allKnown)}\n\n${gate.endMarker(DATA_MARKER)}\n`, "utf8");
         packets.push(name);
       });
     }
@@ -294,7 +331,11 @@ function writePackets(opts) {
     if (multipliers.length >= 2) {
       const instr = classes.withParts(fs.readFileSync(path.join(__dirname, "chain.md"), "utf8"), { MARKER: DATA_MARKER, BUDGET: opts.budget }, skillDir);
       const name = "c001.md";
-      fs.writeFileSync(path.join(outDir, name), `${instr.trim()}\n\n${DATA_MARKER}\n\n## Multipliers\n${JSON.stringify(multipliers, null, 2)}\n\n## Confirmed findings\n${JSON.stringify(confirmed, null, 2)}\n\n## Index of findings\n${indexMarkdown(allKnown)}\n`, "utf8");
+      const multJson = JSON.stringify(multipliers, null, 2);
+      const confJson = JSON.stringify(confirmed, null, 2);
+      const mFence = gate.fenceFor(multJson);
+      const cFence = gate.fenceFor(confJson);
+      fs.writeFileSync(path.join(outDir, name), `${instr.trim()}\n\n${DATA_MARKER}\n\n## Multipliers\n${mFence}json\n${multJson}\n${mFence}\n\n## Confirmed findings\n${cFence}json\n${confJson}\n${cFence}\n\n## Index of findings\n${indexMarkdown(allKnown)}\n\n${gate.endMarker(DATA_MARKER)}\n`, "utf8");
       packets.push(name);
     }
     writeItemsMeta({ kind: "chains", packets, multipliers: multipliers.length, reason: packets.length ? null : "fewer than 2 multiplier findings" });
@@ -333,19 +374,37 @@ function writePackets(opts) {
   const candRules = classes.candidateRules(skillDir);
   const packets = [];
 
-  for (let i = 0; i < items.length; i += opts.maxItems) {
-    const batch = items.slice(i, i + opts.maxItems);
+  // Batch items respecting BOTH --max-items AND --max-bytes (at least 1 item per packet).
+  const batches = [];
+  let curBatch = [];
+  let curBytes = 0;
+  for (const item of items) {
+    const itemBytes = Buffer.byteLength(JSON.stringify(item, null, 2)) + 4;
+    if (curBatch.length && (curBatch.length >= opts.maxItems || curBytes + itemBytes > opts.maxBytes)) {
+      batches.push(curBatch);
+      curBatch = [];
+      curBytes = 0;
+    }
+    curBatch.push(item);
+    curBytes += itemBytes;
+  }
+  if (curBatch.length) batches.push(curBatch);
+
+  for (const batch of batches) {
     const name = `x${String(packets.length + 1).padStart(3, "0")}.md`;
-    const orgSec = orgContext.contextSection([{ path: "items.json", text: JSON.stringify(batch) }], org, "prompt");
+    const batchJson = JSON.stringify(batch, null, 2);
+    const fence = gate.fenceFor(batchJson);
+    const orgSec = orgContext.contextSection([{ path: "items.json", text: batchJson }], org, "prompt");
     const prompt = [
       instr.trim(),
       candRules,
-      ...(orgSec.text ? [orgSec.text] : []),
       DATA_MARKER,
+      ...(orgSec.text ? [orgSec.text] : []),
       ...(contextBlock ? [contextBlock] : []),
       `## Scope\n${planner.scopeText(scope)}`,
       `## Index of findings\n${indexMarkdown(allKnown)}`,
-      `## Items of this packet (${batch.length})\n\`\`\`json\n${JSON.stringify(batch, null, 2)}\n\`\`\``,
+      `## Items of this packet (${batch.length})\n${fence}json\n${batchJson}\n${fence}`,
+      gate.endMarker(DATA_MARKER),
     ].join("\n\n");
     fs.writeFileSync(path.join(outDir, name), `${prompt}\n`, "utf8");
     packets.push(name);
@@ -361,17 +420,27 @@ function writePackets(opts) {
   return { kind, packets: packets.length };
 }
 
+function sameChain(a, b) {
+  const sa = Array.isArray(a.sources) && a.sources.length ? [...new Set(a.sources)].sort().join("|") : null;
+  const sb = Array.isArray(b.sources) && b.sources.length ? [...new Set(b.sources)].sort().join("|") : null;
+  if (sa && sb) return sa === sb;
+  return units.sameDefect(a, b);
+}
+
 function mergeReplies(opts) {
   const report = readJson(opts.report, "report");
   const itemsMeta = readJson(path.join(opts.packets, "items.json"), "items.json");
   const known = findingsIndex(report, opts.known);
   const scope = Array.isArray(report.scope) ? report.scope : [];
+  const passKind = itemsMeta.kind || "round1";
+  const isChains = passKind === "chains";
 
   const resolutions = [];
   const groups = [];
   const findings = [];
   const missing = [];
   let outOfScope = 0;
+  let rejectedFindings = 0;
 
   for (const pkt of itemsMeta.packets || []) {
     const base = pkt.replace(/\.md$/, "");
@@ -385,6 +454,8 @@ function mergeReplies(opts) {
         if (!r || typeof r !== "object" || typeof r.id !== "string" || !VERDICTS.includes(r.verdict)) continue;
         resolutions.push({
           id: gate.cleanText(r.id, 60),
+          pass: passKind,
+          packet: pkt,
           claim: gate.cleanText(r.claim || "", 400),
           verdict: r.verdict,
           reason: gate.cleanText(r.reason || "", 600),
@@ -402,9 +473,17 @@ function mergeReplies(opts) {
     }
     for (const raw of obj.findings || []) {
       let clean;
-      try { clean = gate.normaliseFinding(raw); } catch (_) { continue; }
+      try { clean = gate.normaliseFinding(raw); } catch (e) {
+        if (e instanceof gate.OutputError) { rejectedFindings += 1; continue; }
+        throw e;
+      }
       if (scope.length && !planner.inScope(clean.file, scope)) { outOfScope += 1; continue; }
-      if (known.some((k) => units.sameDefect(k, clean)) || findings.some((x) => units.sameDefect(x, clean))) continue;
+      if (isChains) {
+        clean.chain = true;
+        if (findings.some((x) => sameChain(x, clean))) continue;
+      } else {
+        if (known.some((k) => units.sameDefect(k, clean)) || findings.some((x) => units.sameDefect(x, clean))) continue;
+      }
       findings.push(clean);
     }
   }
@@ -442,11 +521,12 @@ function mergeReplies(opts) {
   const outDir = path.resolve(opts.out);
   fs.mkdirSync(outDir, { recursive: true });
   const data = {
-    kind: itemsMeta.kind || "round1",
+    kind: passKind,
     summary: {
       packets: (itemsMeta.packets || []).length,
       missing: missing.length,
       findings: findings.length,
+      rejected_findings: rejectedFindings,
       resolutions: resolutions.length,
       unresolved: resolutions.filter((r) => r.verdict === "unresolved").length,
       groups: groups.length,
@@ -460,7 +540,7 @@ function mergeReplies(opts) {
   };
   fs.writeFileSync(path.join(outDir, "cross-unit.json"), `${JSON.stringify(data, null, 2)}\n`, "utf8");
 
-  const md = [`# Cross-unit pass (${data.kind})`, "", `- Findings: ${findings.length} | Resolutions: ${resolutions.length} (unresolved: ${data.summary.unresolved}) | Groups: ${groups.length}`, ""];
+  const md = [`# Cross-unit pass (${data.kind})`, "", `- Findings: ${findings.length} | Resolutions: ${resolutions.length} (unresolved: ${data.summary.unresolved}) | Groups: ${groups.length}${rejectedFindings ? ` | Rejected: ${rejectedFindings}` : ""}`, ""];
   if (findings.length) {
     md.push("## New findings", "");
     for (const f of findings) md.push(`- \`${f.id}\` (${f.severity}, [${f.catalogue_id}]) \`${f.file}:${f.line}\` — **${gate.escapeMd(f.title)}**: ${gate.escapeMd(f.expected_gain)}`);
@@ -501,17 +581,19 @@ function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (require.main === module) process.exit(main());
-
 module.exports = {
   DATA_MARKER,
   ENTRY_MARKER,
   EXIT_MISSING,
   HOTPATH_MARKER,
+  PERF_COMMIT_RE,
   historySeeds,
   main,
   mergeReplies,
   parseArgs,
+  sameChain,
   statedInvariants,
   writePackets,
 };
+
+if (require.main === module) process.exit(main());

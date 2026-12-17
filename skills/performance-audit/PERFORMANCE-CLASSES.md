@@ -28,7 +28,7 @@ Remember the two governing principles of [MEASUREMENT-AND-METHOD.md](MEASUREMENT
 >
 > **Start-up, build, and footprint targets** (cold-start & eager init, binary/bundle size, one-time initialisation performed repeatedly, dependency weight): use [STARTUP-BUILD-AND-FOOTPRINT.md](STARTUP-BUILD-AND-FOOTPRINT.md) (Part 13).
 
-**Algorithmic complexity** (subagent_type: `general`)
+**Algorithmic complexity**
 Algorithmic improvements yield orders of magnitude. Establish input bounds, growth with user or production data, and call frequency before flagging a loop or routine:
 - **[2.1] Loop complexity audit**: Every loop has a cost that is a function of its input size, and nested loops multiply. Establish what bounds the iteration count, whether that bound grows with user data, and what the body costs per iteration including the calls it makes. Look especially for nesting hidden behind function calls, where an innocuous loop calls a helper that itself iterates over a collection of comparable size.
 - **[2.2] Accidentally quadratic patterns**: Many quadratic costs arise from a linear operation placed inside a loop without the author noticing. Look for membership tests on arrays (`includes`, `indexOf`, `contains`) inside loops, removal or insertion at the front of an array (`shift`, `unshift`, `splice(0, ...)`) inside loops, copying an accumulator on every iteration (spreading an object or array inside a `reduce`), repeated string concatenation in languages with immutable strings, and repeated length computations on linked structures.
@@ -43,7 +43,7 @@ Algorithmic improvements yield orders of magnitude. Establish input bounds, grow
 - **[2.11] Precomputation and lookup tables**: Work that depends only on values known in advance can be done once, at build time or at start-up, and then looked up. Look for pure computations over a small input domain that are evaluated repeatedly, for mappings rebuilt on every call, and for static data parsed from text each time it is needed.
 - **[2.14] String and pattern-matching algorithms**: Text processing is a frequent source of hidden cost. Look for many substring or pattern tests against the same text that a single combined automaton or a trie would handle in one pass, for repeated splitting and joining of the same string, for case conversion or normalisation performed on every comparison, and for parsing done by repeated slicing, which copies, instead of by advancing an index.
 
-**Data structure selection** (subagent_type: `general`)
+**Data structure selection**
 The right container makes the dominant operation cheap and keeps memory bounded and cache-friendly:
 - **[3.1] Container choice**: For each significant collection, identify the operations performed on it most often (lookup by key, ordered iteration, insertion at an end, membership test) and check that the chosen structure offers that operation efficiently. Look for arrays used as sets or maps, linked lists used where contiguous arrays would be faster, and maps used where a plain array indexed by a small integer would do.
 - **[3.2] Unbounded buffers and queues**: A buffer that grows without limit is a memory leak under sustained load and hides a production rate that exceeds the consumption rate. Look for arrays or lists that are appended to with no cap, such as event logs, history lists, metric samples, and pending-work queues. Where only the most recent items matter, a fixed-capacity ring buffer gives constant memory and constant-time insertion; where all items matter, a bounded queue with backpressure is required.
@@ -55,7 +55,7 @@ The right container makes the dominant operation cheap and keeps memory bounded 
 - **[3.10] Small-collection optimisations**: For collections that nearly always hold a handful of elements, general-purpose containers are wasteful: a heap allocation and hashing overhead for three items is slower than a linear scan over inline storage. Look for many small maps, sets, or vectors allocated per request or per object, and consider inline small vectors, fixed arrays, or plain fields.
 - **[3.12] Pre-sizing collections**: A collection that grows by repeated doubling reallocates and copies its contents several times on the way to its final size. Look for collections filled in a loop whose final size is known or can be estimated in advance, and for string builders and byte buffers created without a capacity, and supply the capacity at construction.
 
-**Simplification and doing less** (subagent_type: `general`)
+**Simplification and doing less**
 The fastest code is code that does not run. Ask before optimising any piece of work whether it needs to happen at all, here, or now:
 - **[14.1] Dead code and unused results**: Look for computations whose results are never read, for fields populated and never consumed, for fetched data that is discarded, for feature flags permanently off or on with the other branch still present, and for whole features, endpoints, or jobs that usage data shows nobody uses.
 - **[14.2] Redundant layers and conversions**: Each layer that merely forwards, wraps, or converts adds calls, allocations, and indirection. Look for data converted from one representation to an equivalent one and back again, for objects serialised and deserialised within a single process, for wrapper types that add nothing, and for chains of adapters between components that could speak the same type.
@@ -65,22 +65,22 @@ The fastest code is code that does not run. Ask before optimising any piece of w
 - **[14.6] Error-handling cost**: Exceptions are designed for exceptional cases and are slow when used for ordinary control flow, chiefly because of stack-trace capture and unwinding. Look for exceptions thrown and caught on common paths (parsing optional input, probing for existence), for stack traces captured for expected failures, and for error values built with expensive formatting that is rarely read.
 - **[14.8] Over-general code on hot paths**: Flexibility has a run-time price when it is resolved on every call. Look for hot functions driven by configuration lookups, reflection, dynamic type inspection, or plugin dispatch where the configuration is in practice fixed, and specialise the common case; look also for options and extension points that no caller uses.
 
-**More to check: Approximation and probabilistic structures** (subagent_type: `general`)
+**More to check: Approximation and probabilistic structures**
 - **[2.12] Approximation where exactness is not required**: Some questions (how many distinct visitors, what the 99th percentile is, whether an item has probably been seen) admit approximate answers at a small fraction of the cost. Look for exact distinct counts, exact percentiles over full datasets, and full scans feeding dashboards or heuristics, and ask whether sampling or a sketch structure would satisfy the actual requirement.
   Signals: distinct, percentile, quantile, histogram, dashboard, cardinality, exact, sketch
 - **[3.6] Probabilistic structures**: Bloom and cuckoo filters answer "definitely absent or possibly present" in very little memory; HyperLogLog estimates distinct counts; Count-Min sketches estimate frequencies; quantile sketches such as t-digest estimate percentiles. Look for expensive lookups (disk or network) that usually return nothing, which a filter in front would avoid, and for large exact sets or counters kept only to feed approximate reporting.
   Signals: bloom, cuckoo, hyperloglog, hll, sketch, tdigest, count_min, cardinality, filter
 
-**More to check: Graph, tree, interval, and prefix structures** (subagent_type: `general`)
+**More to check: Graph, tree, interval, and prefix structures**
 - **[2.13] Graph, tree and interval algorithms**: Problems over relationships are often solved with repeated ad hoc traversals where a standard algorithm exists. Look for repeated reachability searches that a union-find structure or a single traversal would answer, dependency resolution without a topological sort, overlap checks between ranges done pairwise where an interval tree or a sweep would do, and tree lookups that walk from the root when parent or index maps are available.
-  Signals: graph, tree, edge, vertex, dag, interval, overlap, reachab, topological, union_find, ancestor
+  Signals: graph, tree, edge, vertex, dag, interval, overlap, reachab*, topological, union_find, ancestor
 - **[3.8] Tries and prefix structures**: Prefix queries, routing tables, and autocomplete are served well by tries and radix trees, which share common prefixes and match in time proportional to the key length. Look for route or command matching done by testing each pattern in turn, and for prefix searches implemented by scanning every key with a starts-with test.
   Signals: prefix, starts_with, startswith, trie, radix, autocomplete, router, route, command
 
-**More to check: Analytical data layout** (subagent_type: `general`)
+**More to check: Analytical data layout**
 - **[3.11] Array of structures versus structure of arrays**: When a loop reads only one or two fields from each record, storing each field in its own contiguous array places far more useful data in each cache line and enables vectorisation. Look for hot loops over large collections of wide objects that touch only a small part of each, particularly in numerical, simulation, or analytical code.
   Signals: particle, matrix, vector, tensor, simd, column, entity, stride, float32, float64, simulation
 
-**More to check: Observability overhead** (subagent_type: `general`)
+**More to check: Observability overhead**
 - **[14.7] Observability overhead**: Instrumentation consumes the resources it measures. Look for metrics with unbounded label cardinality, for tracing that samples every request at full detail, for timers and counters wrapped around tiny operations inside hot loops, for profiling or debug modes left on in production, and for telemetry exported synchronously.
   Signals: metric, counter, histogram, prometheus, opentelemetry, otel, span, trace, telemetry, cardinality, statsd

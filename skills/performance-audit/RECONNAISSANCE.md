@@ -38,15 +38,25 @@ Combine the four reconnaissance outputs into:
 
 1. **`architecture.md`** — concise system overview, dominant workloads & assumed/known scales, runtime stack, major hot paths (`HP1..HPn`), storage/cache/network topology, available benchmark/profiler commands, and selected companion files from Parts 4–13.
 2. **`coverage-ledger.json`** — deterministic coverage units keyed by `(surface, workload_boundary, subsystem, performance_lane)`:
-   - Canonical lanes map directly to Parts 1–14:
+   - Canonical lanes map directly to Parts 1–14 (exact `performance_lane` values enforced by `validate-coverage-ledger.cjs`):
      - `part-01-measurement` (always seeded first)
      - `part-02-algorithms`, `part-03-data-structures`, `part-14-simplification` (universal lanes for every hot subsystem)
-     - `part-04-memory` through `part-13-startup` (seeded for every subsystem where reconnaissance detected that domain; unused lanes are explicitly recorded as `not_applicable` with reason rather than silently omitted)
+     - Domain lanes seeded for every subsystem where reconnaissance detected that domain (unused lanes are explicitly recorded as `not_applicable` with a non-empty `not_applicable_reason` rather than silently omitted):
+       - `part-04-memory`
+       - `part-05-cpu-hardware`
+       - `part-06-concurrency`
+       - `part-07-io-kernel`
+       - `part-08-network`
+       - `part-09-caching`
+       - `part-10-database`
+       - `part-11-distributed`
+       - `part-12-runtime-language`
+       - `part-13-startup-build`
    - Each unit carries: `coverage_id`, `canonical_refs`, `surface`, `workload_boundary`, `subsystem`, `performance_lane`, `starting_paths`, `ordinary_class_block`, `selected_companion_blocks`, `excluded_blocks`, `prior_status`, `attempts`, `wave`, `status`, `agent_id`, `reviewed_paths`, `local_checks`, `result_fingerprints`, `unresolved`.
 3. **Validate the ledger** immediately:
 
 ```bash
-node "$SKILL_DIR/validate-coverage-ledger.cjs" "$OUT/coverage-ledger.json" --repo "$TARGET" --skill "$SKILL_DIR"
+node "$SKILL_DIR/validate-coverage-ledger.cjs" "$OUT/coverage-ledger.json" --repo "$TARGET"
 ```
 
 Do not start Phase 2 hunting until `validate-coverage-ledger.cjs` exits `0`.

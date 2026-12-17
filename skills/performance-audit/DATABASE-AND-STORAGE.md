@@ -1,6 +1,6 @@
 # Part 10: Database and Storage
-Signals: sql, select, insert, update, delete, join, where, order_?by, group_?by, limit, offset, count, index, create_?index, find_?many, find_?one, find_?first, find_?unique, insert_?many, update_?many, migration, schema, prisma, drizzle, sequelize, typeorm, knex, sqlalchemy, django, activerecord, gorm, sqlx, diesel, rusqlite, postgres, mysql, sqlite, mongo, dynamo, clickhouse, transaction, begin, commit, isolation, pool, replica, partition, shard, materialized, vacuum, tombstone, cursor, dataloader, query
-Path signals: db, database, sql, query, repo, repository, model, schema, migration, orm, store, storage, dao, entity, prisma, drizzle
+Signals: sql, select, insert, update, delete, join, where, order_?by, group_?by, limit, offset, count, index, create_?index, find_?many, find_?one, find_?first, find_?unique, insert_?many, update_?many, select_?related, prefetch_?related, objects\.all, objects\.filter, migration, schema, prisma, drizzle, sequelize, typeorm, knex, sqlalchemy, django, activerecord, gorm, sqlx, diesel, rusqlite, postgres, mysql, sqlite, mongo, dynamo, clickhouse, transaction, begin, commit, isolation, replica, partition, shard, materialized, vacuum, tombstone, cursor, dataloader, query
+Path signals: db, database, sql, query, repo, repository, model, models, schema, migration, orm, store, storage, dao, entity, prisma, drizzle, views\.py
 
 #### When to use this file
 
@@ -15,8 +15,8 @@ Reach for this file whenever code queries, writes, models, indexes, migrates, or
 - Account for write amplification, lock duration, and replication lag before proposing new indexes, denormalisation, or read replicas.
 ```
 
-## Query patterns, indexing, and over-fetching performance classes (subagent_type: `general`)
-Signals: select, query, find, where, join, loop, map, foreach, resolver, include, eager, lazy, dataloader, index, order_by, offset, limit, cursor, paginate, count, distinct, explain, like, lower, cast
+## Query patterns, indexing, and over-fetching performance classes
+Signals: select, query, find, where, join, loop, map, foreach, resolver, include, eager, lazy, dataloader, index, order_by, offset, limit, cursor, paginat*, count, distinct, explain, like, lower, cast, objects, filter, all, select_related, prefetch_related, orm, django, prisma, sqlalchemy
 
 **[10.1] N+1 queries**
 Loading a list and then issuing one further query per item turns one round trip into many. Look for queries inside loops, for lazy-loading relationships traversed while iterating, and for per-field resolvers (e.g., GraphQL) that each fetch their own data. A join, an `IN` query over the collected keys, or a batching data loader replaces the many with one.
@@ -36,7 +36,7 @@ Moving data to the code is slower than moving the question to the data. Look for
 **[10.17] Counting and aggregation**
 Exact counts over large tables are surprisingly costly in many engines (especially MVCC stores), because every row must be visited. Look for `COUNT(*)` on large tables used to render pagination or badges, and for distinct counts over high-cardinality columns; maintained counters, estimates from table statistics, or approximate sketches usually meet the real need.
 
-## Writes, transactions, and connection pooling performance classes (subagent_type: `general`)
+## Writes, transactions, and connection pooling performance classes
 Signals: insert, update, upsert, bulk, batch, copy, prepared, statement, transaction, begin, commit, rollback, isolation, serializable, lock, for_update, counter, pool, max_connections, pgbouncer, idle
 
 **[10.5] Write batching and prepared statements**
@@ -48,8 +48,8 @@ Long transactions hold locks, retain old row versions (causing bloat), and block
 **[10.7] Connection pool sizing**
 A database does its best work with a modest number of active connections, and more than that causes contention inside it. Look for pools so large that the database thrashes, for pools so small that requests queue while the database sits idle, for connections held while the application does unrelated work, and for many application instances whose pools sum to more than the database can serve.
 
-## Schema, storage engine, scaling, and lifecycle performance classes (subagent_type: `general`)
-Signals: schema, normalize, denormalize, jsonb, blob, document, lsm, btree, rocksdb, leveldb, compaction, column, analytics, olap, materialized, summary, view, partition, shard, skew, replica, read_replica, lag, encode, compress, soft_delete, deleted_at, retention, archive, vacuum, bloat, tombstone
+## Schema, storage engine, scaling, and lifecycle performance classes
+Signals: schema, normaliz*, denormaliz*, jsonb, blob, document, lsm, btree, rocksdb, leveldb, compaction, column, analytics, olap, materialized, summary, view, partition, shard, skew, replica, read_replica, lag, encode, compress*, soft_delete, deleted_at, retention, archive, vacuum, bloat, tombstone
 
 **[10.8] Data model fit**
 The shape of the data should match the way it is read and written. Look for heavily normalised schemas that require many joins on the hottest read path, where controlled denormalisation would help; for document-style blobs that are fetched whole and rewritten whole to change one field; and for a mismatch between the natural access pattern (by key, by range, by relationship, by full-text) and the kind of store in use.
@@ -69,7 +69,7 @@ The format in which records are stored affects size, speed, and the ability to e
 **[10.15] Data lifecycle and bloat**
 Data that is never removed makes every operation slower. Look for tables and logs that grow without a retention policy, for soft-deleted rows that outnumber live ones (without partial indexes excluding them), for dead tuples and tombstones accumulating because maintenance is not keeping pace, and for old data that could be archived to cheaper storage or dropped a partition at a time.
 
-## More performance classes (subagent_type: `general`)
+## More performance classes
 
 **[10.9] Storage engine fit**
 Signals: lsm, rocksdb, leveldb, pebble, cassandra, scylla, btree, compaction, write_amplification, read_amplification, wal

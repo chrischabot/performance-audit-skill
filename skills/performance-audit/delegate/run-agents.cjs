@@ -822,6 +822,6 @@ async function main(argv) {
   return opts.selfTest ? selfTest(opts) : runAll(opts);
 }
 
-if (require.main === module) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
-
 module.exports = { AGENT, EXIT, HARNESSES, READ_TOOLS, agentConfig, agyEffortArgs, agySettings, copilotMcpServers, firstErrorLine, forbidden, invalidReply, killTree, opencodeArgs, parseArgs, probeFindings, promptFor, runAgent, stepLine };
+
+if (require.main === module) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });

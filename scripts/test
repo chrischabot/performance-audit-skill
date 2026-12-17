@@ -4,7 +4,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SKILL="$ROOT/skills/performance-audit"
 
-echo "==> Running core skill, catalogue, defaults, advisor, and validator tests"
+echo "==> Checking for hidden or bidirectional control characters"
+node "$ROOT/scripts/check-chars.cjs"
+
+echo "==> Running core skill, checks, defaults, advisor, and validator tests"
 node --test "$SKILL"/*.test.cjs
 
 echo "==> Running diff-review tests"

@@ -30,11 +30,11 @@
         ],
         "properties": {
           "id": { "type": "string", "minLength": 1, "visibleContent": true },
-          "fingerprint": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$" },
+          "fingerprint": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+\\[\\](){}$#-]*$" },
           "status": { "const": "confirmed" },
           "measurement_status": { "type": "string", "enum": ["measured", "source_verified"] },
           "title": { "type": "string", "minLength": 1, "visibleContent": true },
-          "catalogue_id": { "type": "string", "pattern": "^([1-9]|1[0-4])\\.([1-9]|1[0-7])$" },
+          "catalogue_id": { "type": "string", "pattern": "^(?:1\\.(?:[1-9]|1[0-3])|2\\.(?:[1-9]|1[0-4])|3\\.(?:[1-9]|1[0-2])|4\\.(?:[1-9]|1[0-5])|5\\.[1-9]|6\\.(?:[1-9]|1[0-5])|7\\.(?:[1-9]|1[0-3])|8\\.(?:[1-9]|1[0-4])|9\\.(?:[1-9]|1[0-1])|10\\.(?:[1-9]|1[0-7])|11\\.(?:[1-9]|1[0-2])|12\\.[1-7]|13\\.[1-4]|14\\.[1-8])$" },
           "category": { "type": "string", "minLength": 1, "visibleContent": true },
           "impact_tier": {
             "type": "string",
@@ -91,10 +91,10 @@
         ],
         "properties": {
           "id": { "type": "string", "minLength": 1, "visibleContent": true },
-          "fingerprint": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$" },
+          "fingerprint": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+\\[\\](){}$#-]*$" },
           "status": { "const": "needs_validation" },
           "title": { "type": "string", "minLength": 1, "visibleContent": true },
-          "catalogue_id": { "type": "string", "pattern": "^([1-9]|1[0-4])\\.([1-9]|1[0-7])$" },
+          "catalogue_id": { "type": "string", "pattern": "^(?:1\\.(?:[1-9]|1[0-3])|2\\.(?:[1-9]|1[0-4])|3\\.(?:[1-9]|1[0-2])|4\\.(?:[1-9]|1[0-5])|5\\.[1-9]|6\\.(?:[1-9]|1[0-5])|7\\.(?:[1-9]|1[0-3])|8\\.(?:[1-9]|1[0-4])|9\\.(?:[1-9]|1[0-1])|10\\.(?:[1-9]|1[0-7])|11\\.(?:[1-9]|1[0-2])|12\\.[1-7]|13\\.[1-4]|14\\.[1-8])$" },
           "category": { "type": "string", "minLength": 1, "visibleContent": true },
           "impact_tier": {
             "type": "string",
@@ -146,10 +146,10 @@
         ],
         "properties": {
           "id": { "type": "string", "minLength": 1, "visibleContent": true },
-          "fingerprint": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$" },
+          "fingerprint": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+\\[\\](){}$#-]*$" },
           "status": { "const": "rejected" },
           "title": { "type": "string", "minLength": 1, "visibleContent": true },
-          "catalogue_id": { "type": "string", "pattern": "^([1-9]|1[0-4])\\.([1-9]|1[0-7])$" },
+          "catalogue_id": { "type": "string", "pattern": "^(?:1\\.(?:[1-9]|1[0-3])|2\\.(?:[1-9]|1[0-4])|3\\.(?:[1-9]|1[0-2])|4\\.(?:[1-9]|1[0-5])|5\\.[1-9]|6\\.(?:[1-9]|1[0-5])|7\\.(?:[1-9]|1[0-3])|8\\.(?:[1-9]|1[0-4])|9\\.(?:[1-9]|1[0-1])|10\\.(?:[1-9]|1[0-7])|11\\.(?:[1-9]|1[0-2])|12\\.[1-7]|13\\.[1-4]|14\\.[1-8])$" },
           "category": { "type": "string", "minLength": 1, "visibleContent": true },
           "severity": { "type": "null" },
           "file": { "type": "string", "minLength": 1, "visibleContent": true },

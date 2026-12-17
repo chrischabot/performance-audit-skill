@@ -53,6 +53,8 @@ Options:
 
 Output: `$OUT/plan/plan.json` and `$OUT/plan/packets/u001.md`, `u002.md`, ...
 
+Exit `10` means `0` packets were written (for example, an incremental `--stale-only` run where no files changed since the baseline). You can still run `merge-units.cjs` with `--baseline` (or rely on `baseline_path` stored in `plan.json`) to carry unchanged findings forward without re-running any agents.
+
 ### 2. Review each unit
 
 Create `$OUT/results/`. Give each packet to one read-only reviewer agent (no shell, no write, no network) with this fixed prompt:
@@ -74,7 +76,7 @@ node "$SKILL_DIR/unit-review/merge-units.cjs" \
   --sarif "$OUT/report/audit.sarif"
 ```
 
-Output: `$OUT/report/findings.json`, `$OUT/report/report.md`, `$OUT/report/baseline.json`, and `$OUT/report/audit.sarif`. Exit `0` = complete, `3` = missing/malformed units listed under `Not reviewed`, `2` = usage/file error.
+Output: `$OUT/report/findings.json`, `$OUT/report/report.md`, `$OUT/report/baseline.json`, and `$OUT/report/audit.sarif`. For an incremental run planned with `--baseline` + `--stale-only`, `merge-units.cjs` automatically loads the baseline recorded in `plan.json` (or pass `--baseline <file>` explicitly). Exit `0` = complete, `3` = missing/malformed units listed under `Not reviewed`, `2` = usage/file error.
 
 ### 4. Second check
 
@@ -94,31 +96,50 @@ node "$SKILL_DIR/unit-review/merge-units.cjs" \
 
 ### 5. Cross-unit and specialised passes
 
+After merging each pass below, run the second check on any new findings produced by that pass (`--check-packets <dir> --check-severity low` -> run fresh checkers -> `--verdicts <dir> --check-severity low`).
+
 - **Round 1:**
   ```bash
   node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --plan "$OUT/plan/plan.json" --out "$OUT/cross-unit" --repo .
   # Run read-only agents (marker === CROSS-UNIT DATA ===), save to $OUT/cross-unit-replies/
-  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --packets "$OUT/cross-unit" --replies "$OUT/cross-unit-replies" --out "$OUT/report/cross-unit" --repo .
+  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --packets "$OUT/cross-unit" --replies "$OUT/cross-unit-replies" --out "$OUT/report/cross-unit" --repo . --check-packets "$OUT/cross-unit-check"
+  # Run checkers on $OUT/cross-unit-check/ -> $OUT/cross-unit-verdicts/, then re-run merge with --verdicts "$OUT/cross-unit-verdicts"
+  ```
+- **Round 2 (when Round 1 left unresolved items pointing to an approved sibling repo or external schema):**
+  ```bash
+  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --plan "$OUT/plan/plan.json" --out "$OUT/cross-unit-r2" --repo . --unresolved "$OUT/report/cross-unit/cross-unit.json" --context /path/to/sibling-repo
+  # Run read-only agents (marker === CROSS-UNIT DATA ===), save to $OUT/cross-unit-r2-replies/
+  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --packets "$OUT/cross-unit-r2" --replies "$OUT/cross-unit-r2-replies" --out "$OUT/report/cross-unit-r2" --repo . --known "$OUT/report/cross-unit/cross-unit.json" --check-packets "$OUT/cross-unit-r2-check"
   ```
 - **Hot-path / request-flow pass:**
   ```bash
   node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --plan "$OUT/plan/plan.json" --out "$OUT/hotpath-map" --repo . --hotpath-inventory
   # Run agent for h000.md (marker === HOTPATH DATA ===), save reply to $OUT/hotpath-map-replies/h000.json
   node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --plan "$OUT/plan/plan.json" --out "$OUT/hotpath" --repo . --hotpath-flows "$OUT/hotpath-map-replies/h000.json" --known "$OUT/report/cross-unit/cross-unit.json"
-  # Run agents for f001.md.. (marker === HOTPATH DATA ===), save to $OUT/hotpath-replies/, merge into $OUT/report/hotpath
+  # Run agents for f001.md.. (marker === HOTPATH DATA ===), save to $OUT/hotpath-replies/
+  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --packets "$OUT/hotpath" --replies "$OUT/hotpath-replies" --out "$OUT/report/hotpath" --repo . --known "$OUT/report/cross-unit/cross-unit.json" --check-packets "$OUT/hotpath-check"
   ```
 - **Entry-point / query-surface pass:**
   ```bash
   node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --plan "$OUT/plan/plan.json" --out "$OUT/entry-map" --repo . --entry-inventory
   # Run agents for e001.md.. (marker === ENTRY DATA ===), save to $OUT/entry-map-replies/
   node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --plan "$OUT/plan/plan.json" --out "$OUT/entry" --repo . --entry-groups "$OUT/entry-map-replies" --known "$OUT/report/cross-unit/cross-unit.json"
-  # Run agents for g001.md.. (marker === ENTRY DATA ===), save to $OUT/entry-replies/, merge into $OUT/report/entry
+  # Run agents for g001.md.. (marker === ENTRY DATA ===), save to $OUT/entry-replies/
+  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --packets "$OUT/entry" --replies "$OUT/entry-replies" --out "$OUT/report/entry" --repo . --known "$OUT/report/cross-unit/cross-unit.json" --check-packets "$OUT/entry-check"
   ```
 - **History lens (`--history`), Variant search (`--variants`), and Compounding chains (`--chains`):**
   ```bash
   node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --plan "$OUT/plan/plan.json" --out "$OUT/history" --repo . --history --known "$OUT/report/cross-unit/cross-unit.json"
+  # Run agents -> $OUT/history-replies/, then merge:
+  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --packets "$OUT/history" --replies "$OUT/history-replies" --out "$OUT/report/history" --repo . --known "$OUT/report/cross-unit/cross-unit.json" --check-packets "$OUT/history-check"
+
   node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --plan "$OUT/plan/plan.json" --out "$OUT/variants" --repo . --variants --known "$OUT/report/cross-unit/cross-unit.json"
+  # Run agents -> $OUT/variants-replies/, then merge:
+  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --packets "$OUT/variants" --replies "$OUT/variants-replies" --out "$OUT/report/variants" --repo . --known "$OUT/report/cross-unit/cross-unit.json" --check-packets "$OUT/variants-check"
+
   node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --plan "$OUT/plan/plan.json" --out "$OUT/chains" --repo . --chains --known "$OUT/report/cross-unit/cross-unit.json"
+  # Run agent -> $OUT/chains-replies/, then merge:
+  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --packets "$OUT/chains" --replies "$OUT/chains-replies" --out "$OUT/report/chains" --repo . --known "$OUT/report/cross-unit/cross-unit.json" --check-packets "$OUT/chains-check"
   ```
 
 ### 6. Final report
@@ -127,7 +148,7 @@ node "$SKILL_DIR/unit-review/merge-units.cjs" \
 node "$SKILL_DIR/unit-review/final-report.cjs" --out "$OUT" --repo .
 ```
 
-Writes `$OUT/FINAL-REPORT.md` and `$OUT/final.json` with four sections:
+Writes `$OUT/FINAL-REPORT.md`, `$OUT/final.json`, and the combined `$OUT/baseline.json` (including all unit-review `P-` and cross-unit `X-` findings for future diff reviews and incremental audits) with four sections:
 1. **Findings** (confirmed, unclear, or unchecked — grouped/ranked by severity, impact tier, and confidence).
 2. **Multipliers** (real constant-factor or conditional bottlenecks that compound when placed on a hot loop or fan-out path).
 3. **Facts for the owners** (unresolved external scale, schema/index, or runtime profiling questions).
@@ -135,7 +156,7 @@ Writes `$OUT/FINAL-REPORT.md` and `$OUT/final.json` with four sections:
 
 ## Companion sections and budgets
 
-Each unit packet holds the ordinary classes of `PERFORMANCE-CLASSES.md` (Parts 2, 3, 14) plus up to 6 KB of companion domain files (Parts 4–13) automatically selected by `perf-classes.cjs` from the unit's code words and file paths (at most 2 files, 2 sections per file, plus up to 1.5 KB of `More` blocks), up to 3 KB of matching `FRAMEWORK-DEFAULTS.md` sections, and up to 2 KB of `.performance-audit/context.md` topics.
+Each unit packet holds the always-included core classes of `PERFORMANCE-CLASSES.md` (Parts 2, 3, 14), a compact one-line index of all 164 checks across Parts 1–14, up to 16 KB of companion domain files (up to 4 domain files from Parts 4–11 & 13, 3 sections per file, plus `RUNTIME-AND-LANGUAGE.md` scored independently for up to 2 sections so file extensions never crowd out domain slots, plus up to 2.5 KB of `More` blocks), up to 3 KB of matching `FRAMEWORK-DEFAULTS.md` sections, and up to 2 KB of `.performance-audit/context.md` topics.
 
 ## Driver integrity rules
 

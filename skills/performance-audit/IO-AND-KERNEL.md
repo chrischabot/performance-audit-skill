@@ -1,6 +1,6 @@
 # Part 7: I/O and the Kernel Boundary
-Signals: syscall, read, write, open, stat, readdir, flush, fsync, fdatasync, sync_all, sendfile, splice, epoll, kqueue, io_uring, select, poll, bufreader, bufwriter, bufio, logger, logging, console_log, exec, spawn, subprocess, child_process, shell, dns, lookup, getaddrinfo, resolve, clock, now, random, urandom, env, mmap, madvise
-Path signals: io, fs, file, storage, log, proc, exec, net, socket, dns, transport, server
+Signals: syscall, lstat, fstat, statSync, readdir, readdirSync, readFileSync, writeFileSync, flush, fsync, fdatasync, sync_all, sendfile, splice, epoll, kqueue, io_uring, bufreader, bufwriter, bufio, logger, logging, console[._]log, execSync, execFile, spawnSync, subprocess, child_process, popen, getaddrinfo, dns, urandom, getpid, mmap, madvise, posix_fadvise
+Path signals: io, fs, file, storage, log, proc, exec, socket, dns, transport, server
 
 #### When to use this file
 
@@ -14,7 +14,7 @@ Reach for this file when code reads or writes files, sockets, pipes, logs, spawn
 - Distinguish one-time startup I/O (covered in Part 13) from per-request or per-item I/O on latency-sensitive paths.
 ```
 
-## Syscalls, buffering, and kernel zero-copy performance classes (subagent_type: `general`)
+## Syscalls, buffering, and kernel zero-copy performance classes
 Signals: read, write, flush, bufreader, bufwriter, bufio, writev, readv, iovec, sendfile, splice, copy, stream, socket, epoll, kqueue, io_uring, select, poll
 
 **[7.1] System call frequency**
@@ -32,7 +32,7 @@ Moving data from a file to a socket through user space copies it twice and cross
 **[7.5] Event notification and completion interfaces**
 Scalable I/O uses readiness interfaces such as `epoll` and `kqueue`, or completion interfaces such as `io_uring`, which also allow many operations to be submitted and reaped with few system calls. Look for a thread per connection, for older `select` or `poll` loops over large descriptor sets, and for hand-written event loops where the runtime's own would be faster.
 
-## File-system, durability, and request-path I/O performance classes (subagent_type: `general`)
+## File-system, durability, and request-path I/O performance classes
 Signals: fsync, fdatasync, sync, durability, wal, stat, exists, readdir, walk, open, close, file, config, template, cert, page_fault, mmap, madvise, readahead
 
 **[7.6] Durability and fsync policy**
@@ -47,7 +47,7 @@ Any blocking I/O on the path of a request adds its full duration, including its 
 **[7.9] Page faults and read-ahead**
 Touching memory that is not yet resident causes a fault the kernel must service, and files read in an unexpected order defeat read-ahead. Look for high major-fault counts, for large allocations touched for the first time on the hot path, for memory-mapped files accessed randomly while cold, and for opportunities to advise the kernel of the access pattern (`madvise`, `posix_fadvise`).
 
-## Logging, subprocesses, DNS, and hidden syscalls performance classes (subagent_type: `general`)
+## Logging, subprocesses, DNS, and hidden syscalls performance classes
 Signals: log, logger, logging, debug, console, format, exec, spawn, subprocess, child_process, popen, shell, dns, lookup, resolve, getaddrinfo, now, clock, random, getpid, env, getenv
 
 **[7.10] Clock, randomness and other apparently cheap calls**

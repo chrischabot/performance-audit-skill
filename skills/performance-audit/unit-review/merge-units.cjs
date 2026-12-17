@@ -31,7 +31,7 @@ const LIMITS = Object.freeze({
 const CHECK_FIELDS = ["title", "severity", "confidence", "catalogue_id", "impact_tier", "category", "file", "line", "function", "path", "evidence", "expected_gain", "risk", "profile_conflict", "holds_if"];
 const FINDING_ID = gate.KNOWN_ID;
 const BASELINE_FIELDS = ["id", "file", "line", "function", "catalogue_id", "category", "impact_tier", "title", "severity", "confidence", "path", "evidence", "expected_gain", "risk", "fix",
-  "profile_refs", "profile_conflict", "holds_if", "tracked", "first_seen", "check"];
+  "profile_refs", "profile_conflict", "holds_if", "tracked", "sources", "first_seen", "check"];
 const CHECK_VERDICTS = ["confirmed", "multiplier", "refuted", "negligible", "unclear"];
 const CHECK_FACTS = ["hotness", "scale_bound", "existing_mitigation", "fix_risk", "would_need", "would_give"];
 const DOMINANT_COST = ["major", "moderate", "minor", "negligible"];
@@ -80,7 +80,7 @@ function stableId(f, used) {
 function parseArgs(argv) {
   const opts = {
     plan: null, results: [], out: null, repo: null, baseline: null, sarif: null, showLow: "high",
-    model: null, effort: null, checkPackets: null, verdicts: null, checkSeverity: "high", checkInstructions: null, help: false,
+    model: null, effort: null, checkPackets: null, verdicts: null, checkSeverity: "low", checkInstructions: null, help: false,
   };
   const values = {
     "--model": "model", "--effort": "effort", "--plan": "plan", "--results": "results", "--out": "out",
@@ -166,16 +166,20 @@ function checkProfile(plan, repo) {
   if (!prof || typeof prof.path !== "string") return "The repository has no `PERFORMANCE-PROFILE.md` file.";
   const read = repo ? targetFiles.readTarget(repo, prof.path, { maxBytes: LIMITS.profileBytes, acceptLinks: targetFiles.linksAccepted(plan) }) : {};
   if (read.text !== undefined && crypto.createHash("sha256").update(read.text).digest("hex") === prof.sha256) {
-    return `The performance profile of the repository is \`${prof.path}\`:\n\n\`\`\`markdown\n${read.text.trim()}\n\`\`\``;
+    const body = read.text.trim();
+    const fence = gate.fenceFor(body);
+    return `The performance profile of the repository is \`${prof.path}\`:\n\n${fence}markdown\n${body}\n${fence}`;
   }
   return `The performance profile of the repository is \`${prof.path}\`. Read it before deciding.`;
 }
 
 function renderCheckPacket(instructions, plan, group, repo) {
   const rows = group.findings.map((f) => ({ id: f.id, ...Object.fromEntries(CHECK_FIELDS.filter((k) => f[k] !== undefined && f[k] !== "").map((k) => [k, f[k]])) }));
+  const rowsJson = JSON.stringify(rows, null, 1);
+  const fence = gate.fenceFor(rowsJson);
   const { include, exclude } = scopeParts(Array.isArray(plan.scope) ? plan.scope : []);
   const scope = `${include.length ? include.join(", ") : "this repository"}${exclude.length ? ` except ${exclude.join(", ")}` : ""}`;
-  return `${classes.withParts(instructions.trim(), { MARKER: gate.CHECK_MARKER }, path.join(__dirname, ".."))}\n\n${gate.CHECK_MARKER}\n\nThe audit read ${scope}.\n\n${JSON.stringify(rows, null, 1)}\n\n${checkProfile(plan, repo)}\n\nCheck the performance findings now. Reply with the JSON object only.\n`;
+  return `${classes.withParts(instructions.trim(), { MARKER: gate.CHECK_MARKER }, path.join(__dirname, ".."))}\n\n${gate.CHECK_MARKER}\n\nThe audit read ${scope}.\n\n${fence}json\n${rowsJson}\n${fence}\n\n${checkProfile(plan, repo)}\n\n${gate.endMarker(gate.CHECK_MARKER)}\n\nCheck the performance findings now. Reply with the JSON object only.\n`;
 }
 
 function applyVerdicts(dir, groups) {
@@ -207,6 +211,9 @@ function renderReport(data, opts) {
     const sc = data.summary.second_check;
     lines.push(`- **Second check:** ${sc.checked} checked (${sc.confirmed} confirmed, ${sc.multiplier} multipliers, ${sc.refuted} refuted, ${sc.negligible} negligible, ${sc.unclear} unclear${sc.missing ? `, ${sc.missing} missing` : ""})`);
   }
+  if (data.summary.rejected_findings) {
+    lines.push(`- **Gap:** ${data.summary.rejected_findings} raw finding(s) failed the output schema and were dropped during merge.`);
+  }
   const gaps = checkoutGaps(data.checkout);
   for (const g of gaps) lines.push(`- **Gap:** ${g}`);
   if (data.checkout && data.checkout.shallow) lines.push(`- **Note:** ${SHALLOW_NOTE}`);
@@ -222,12 +229,12 @@ function renderReport(data, opts) {
     const sev = f.check && f.check.severity ? f.check.severity : f.severity;
     const tier = f.check && f.check.impact_tier ? f.check.impact_tier : f.impact_tier;
     if (sev === "low" && gate.CONFIDENCES.indexOf(f.confidence) < gate.CONFIDENCES.indexOf(opts.showLow)) {
-      lines.push(`- \`${f.id}\` (low/${f.confidence}, [${f.catalogue_id}]) \`${f.file}:${f.line}\` — ${gate.escapeMd(f.title)}`);
+      lines.push(`- ${gate.codeSpan(f.id)} (low/${f.confidence}, [${f.catalogue_id}]) ${gate.codeSpan(`${f.file}:${f.line}`)} — ${gate.escapeMd(f.title)}`);
       continue;
     }
-    lines.push(`### \`${f.id}\` [${sev.toUpperCase()} | ${tier}] [${f.catalogue_id}] ${gate.escapeMd(f.title)}`);
-    lines.push(`- **Where:** \`${f.file}:${f.line}\`${f.function ? ` (\`${gate.escapeMd(f.function)}\`)` : ""} (unit \`${f.unit}\`)`);
-    lines.push(`- **What:** Catalogue \`${f.catalogue_id}\` (\`${f.category}\`) — confidence \`${f.confidence}\``);
+    lines.push(`### ${gate.codeSpan(f.id)} [${sev.toUpperCase()} | ${tier}] [${f.catalogue_id}] ${gate.escapeMd(f.title)}`);
+    lines.push(`- **Where:** ${gate.codeSpan(`${f.file}:${f.line}`)}${f.function ? ` (${gate.codeSpan(f.function)})` : ""} (unit ${gate.codeSpan(f.unit)})`);
+    lines.push(`- **What:** Check ${gate.codeSpan(f.catalogue_id)} (${gate.codeSpan(f.category)}) — confidence ${gate.codeSpan(f.confidence)}`);
     if (f.path) lines.push(`- **Path:** ${gate.escapeMd(f.path)}`);
     lines.push(`- **Evidence:** ${gate.escapeMd(f.evidence)}`);
     lines.push(`- **Expected gain:** ${gate.escapeMd(f.expected_gain)}`);
@@ -265,7 +272,12 @@ function renderReport(data, opts) {
 function merge(opts) {
   const plan = readJson(opts.plan, "plan");
   if (!Array.isArray(plan.units)) throw new Error("plan.json missing units array");
-  const baseline = opts.baseline ? readJson(opts.baseline, "baseline") : null;
+  const baselinePath = opts.baseline || (plan.baseline_path && fs.existsSync(plan.baseline_path) ? plan.baseline_path : null);
+  const baseline = baselinePath ? readJson(baselinePath, "baseline") : null;
+  const hasCarriedUnits = plan.units.some((u) => !u.packet && u.current);
+  if (hasCarriedUnits && !baseline) {
+    throw new Error("plan has carried (--stale-only) units but no baseline could be loaded; pass --baseline <baseline.json>");
+  }
   const baselineFindings = baseline && Array.isArray(baseline.findings) ? baseline.findings : [];
 
   const packetsNeeded = plan.units.filter((u) => Boolean(u.packet));
@@ -278,6 +290,7 @@ function merge(opts) {
   const missingUnits = [];
   const reviewedFiles = {};
   let carriedUnits = 0;
+  let rejectedFindings = 0;
 
   for (const unit of plan.units) {
     if (!unit.packet && unit.current && baseline) {
@@ -302,11 +315,14 @@ function merge(opts) {
       const res = readUnit(dir, unit);
       if (res.error) { lastError = res.error; continue; }
       gotAny = true;
+      rejectedFindings += res.rejected || 0;
       for (const f of res.findings) {
         const twin = findings.find((x) => sameDefect(x, f));
         if (twin) {
-          if (findingRank(f) > findingRank(twin)) {
+          if (findingRank(f) > findingRank(twin) || twin.carried) {
             const also = [...(twin.also || []), twin.title];
+            delete twin.check;
+            delete twin.carried;
             Object.assign(twin, f, { unit: unit.id, also });
           } else {
             twin.also = [...(twin.also || []), f.title];
@@ -376,6 +392,7 @@ function merge(opts) {
     summary: {
       units: { total: plan.units.length, reviewed: plan.units.length - missingUnits.length, carried: carriedUnits, missing: missingUnits.length },
       findings: findings.length,
+      rejected_findings: rejectedFindings,
       leads: leads.length,
       open: open.length,
       ...(secondCheck ? { second_check: secondCheck } : {}),
@@ -431,9 +448,8 @@ function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (require.main === module) process.exit(main());
-
 module.exports = {
+  BASELINE_FIELDS,
   BASELINE_VERSION,
   CHECK_FIELDS,
   CHECK_VERDICTS,
@@ -452,3 +468,5 @@ module.exports = {
   sameDefect,
   stableId,
 };
+
+if (require.main === module) process.exit(main());

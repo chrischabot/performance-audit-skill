@@ -15,7 +15,7 @@ const { isValidCatalogueId, IMPACT_TIERS } = require("./perf-classes.cjs");
 
 const SEVERITIES = new Set(["critical", "high", "medium", "low", "informational"]);
 const MEAS_STATUSES = new Set(["measured", "source_verified"]);
-const FINGERPRINT_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$/;
+const FINGERPRINT_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+[\](){}$#-]*$/;
 const VISIBLE = /[^\s]/;
 const MAX_INPUT_BYTES = 5 * 1024 * 1024;
 const MAX_SOURCE_LINE = 2147483647;
@@ -57,7 +57,7 @@ function readRegularUtf8(file, { label, unsafeOpen }) {
   }
 }
 
-function checkRepoLocation(repo, file, line, lineCache, errors, at) {
+function checkRepoLocation(repo, repoReal, file, line, lineCache, errors, at) {
   if (typeof file !== "string" || !file || path.isAbsolute(file) || file.split(/[\\/]/).includes("..")) {
     errors.push(`${at}: invalid repository-relative file path "${file}"`);
     return;
@@ -66,8 +66,10 @@ function checkRepoLocation(repo, file, line, lineCache, errors, at) {
     const full = path.join(repo, file);
     try {
       const st = fs.lstatSync(full);
-      if (!st.isFile()) { lineCache.set(file, -1); }
-      else {
+      const real = fs.realpathSync(full);
+      if (!st.isFile() || (real !== repoReal && !real.startsWith(repoReal + path.sep))) {
+        lineCache.set(file, -1);
+      } else {
         const text = fs.readFileSync(full, "utf8");
         const count = text.length === 0 ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
         lineCache.set(file, count);
@@ -77,7 +79,7 @@ function checkRepoLocation(repo, file, line, lineCache, errors, at) {
     }
   }
   const totalLines = lineCache.get(file);
-  if (totalLines < 0) errors.push(`${at}: file "${file}" does not exist as a regular file in --repo`);
+  if (totalLines < 0) errors.push(`${at}: file "${file}" does not exist as a regular file inside --repo`);
   else if (line > totalLines) errors.push(`${at}: line ${line} exceeds ${file} length (${totalLines} lines)`);
 }
 
@@ -98,6 +100,7 @@ function validateFindings(data, { repo = null } = {}) {
   const ids = new Set();
   const fingerprints = new Set();
   const lineCache = new Map();
+  const repoReal = repo ? (() => { try { return fs.realpathSync(repo); } catch (_) { return path.resolve(repo); } })() : null;
 
   data.forEach((rec, idx) => {
     const at = `$[${idx}]`;
@@ -114,7 +117,7 @@ function validateFindings(data, { repo = null } = {}) {
     else fingerprints.add(rec.fingerprint);
 
     if (!nonEmptyStr(rec.title)) errors.push(`${at}.title: required non-empty string`);
-    if (!isValidCatalogueId(rec.catalogue_id)) errors.push(`${at}.catalogue_id: invalid catalogue entry "${rec.catalogue_id}" (must be 1.1..14.8)`);
+    if (!isValidCatalogueId(rec.catalogue_id)) errors.push(`${at}.catalogue_id: invalid check ID "${rec.catalogue_id}" (must match an entry in Parts 1–14)`);
     if (!nonEmptyStr(rec.category)) errors.push(`${at}.category: required non-empty string`);
     if (!nonEmptyStr(rec.file)) errors.push(`${at}.file: required non-empty string`);
     if (!Number.isInteger(rec.line) || rec.line < 1 || rec.line > MAX_SOURCE_LINE) errors.push(`${at}.line: required positive integer`);
@@ -122,7 +125,7 @@ function validateFindings(data, { repo = null } = {}) {
     if (!nonEmptyStr(rec.coverage_id)) errors.push(`${at}.coverage_id: required non-empty string`);
 
     if (repo && nonEmptyStr(rec.file) && Number.isInteger(rec.line) && rec.line >= 1) {
-      checkRepoLocation(repo, rec.file, rec.line, lineCache, errors, at);
+      checkRepoLocation(repo, repoReal, rec.file, rec.line, lineCache, errors, at);
     }
 
     if (rec.status === "confirmed") {
@@ -142,7 +145,7 @@ function validateFindings(data, { repo = null } = {}) {
         if (!step || !nonEmptyStr(step.file) || !Number.isInteger(step.line) || step.line < 1 || !nonEmptyStr(step.note)) {
           errors.push(`${at}.trace[${j}]: requires file, positive integer line, and note`);
         } else if (repo) {
-          checkRepoLocation(repo, step.file, step.line, lineCache, errors, `${at}.trace[${j}]`);
+          checkRepoLocation(repo, repoReal, step.file, step.line, lineCache, errors, `${at}.trace[${j}]`);
         }
       });
     } else if (rec.status === "needs_validation") {
@@ -157,7 +160,7 @@ function validateFindings(data, { repo = null } = {}) {
         if (!step || !nonEmptyStr(step.file) || !Number.isInteger(step.line) || step.line < 1 || !nonEmptyStr(step.note)) {
           errors.push(`${at}.trace[${j}]: requires file, positive integer line, and note`);
         } else if (repo) {
-          checkRepoLocation(repo, step.file, step.line, lineCache, errors, `${at}.trace[${j}]`);
+          checkRepoLocation(repo, repoReal, step.file, step.line, lineCache, errors, `${at}.trace[${j}]`);
         }
       });
     } else if (rec.status === "rejected") {
@@ -191,6 +194,6 @@ function main(argv = process.argv.slice(2)) {
   return 0;
 }
 
-if (require.main === module) process.exit(main());
+module.exports = { FINGERPRINT_RE, main, validateFindings };
 
-module.exports = { main, validateFindings };
+if (require.main === module) process.exit(main());

@@ -1,4 +1,5 @@
 # Example GitLab CI scheduled job for unit-review performance audits.
+# Pin SKILL_SHA and CLAUDE_CODE_VERSION before enabling.
 
 performance-unit-audit:
   stage: test
@@ -7,16 +8,66 @@ performance-unit-audit:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
   variables:
     GIT_DEPTH: "0"
+    SKILL_SHA: "REPLACE_WITH_PINNED_40_CHAR_COMMIT_SHA"
+    CLAUDE_CODE_VERSION: "REPLACE_WITH_PINNED_VERSION"
+    AUDIT_MODEL: "claude-sonnet-4-5"
+  cache:
+    key: "perf-audit-baseline-${CI_COMMIT_REF_SLUG}"
+    paths:
+      - .perf-baseline/
   script:
-    - git clone --depth 1 https://github.com/chrischabot/performance-audit-skill.git /tmp/performance-audit-skill
-    - export SKILL=/tmp/performance-audit-skill/skills/performance-audit
-    - export OUT=/tmp/perf-audit
-    - mkdir -p "$OUT/results"
-    - node "$SKILL/unit-review/plan-units.cjs" --repo . --out "$OUT/plan" --skip-symlinks
-    - node "$SKILL/delegate/run-agents.cjs" --harness claude --yes --packets "$OUT/plan/packets" --replies "$OUT/results" --repo . --marker "=== REVIEW DATA ===" --model claude-sonnet-4-5 --parallel 4
-    - node "$SKILL/unit-review/merge-units.cjs" --plan "$OUT/plan/plan.json" --results "$OUT/results" --out "$OUT/report" --repo . --sarif "$OUT/report/audit.sarif"
-    - node "$SKILL/unit-review/final-report.cjs" --out "$OUT" --repo . || true
-    - mkdir -p perf-audit-report && cp -r "$OUT/report" "$OUT/FINAL-REPORT.md" "$OUT/final.json" perf-audit-report/
+    - mkdir -p /tmp/performance-audit-skill /tmp/perf-audit/results /tmp/perf-audit/check-results perf-audit-report
+    - git -C /tmp/performance-audit-skill init
+    - git -C /tmp/performance-audit-skill remote add origin https://github.com/chrischabot/performance-audit-skill.git
+    - git -C /tmp/performance-audit-skill fetch --depth 1 origin "$SKILL_SHA"
+    - git -C /tmp/performance-audit-skill checkout --detach FETCH_HEAD
+    - npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+    - |
+      SKILL=/tmp/performance-audit-skill/skills/performance-audit
+      OUT=/tmp/perf-audit
+      PLAN_EXTRA=""
+      if [ -f .perf-baseline/baseline.json ]; then
+        PLAN_EXTRA="--baseline .perf-baseline/baseline.json --stale-only"
+      fi
+      set +e
+      # shellcheck disable=SC2086
+      node "$SKILL/unit-review/plan-units.cjs" --repo . --out "$OUT/plan" --skip-symlinks $PLAN_EXTRA
+      plan_code=$?
+      set -e
+      if [ "$plan_code" -ne 0 ] && [ "$plan_code" -ne 10 ]; then exit "$plan_code"; fi
+      if [ "$plan_code" -eq 0 ]; then
+        node "$SKILL/delegate/run-agents.cjs" --harness claude --yes \
+          --packets "$OUT/plan/packets" --replies "$OUT/results" \
+          --repo . --marker "=== REVIEW DATA ===" --model "$AUDIT_MODEL" --parallel 4
+      fi
+      set +e
+      node "$SKILL/unit-review/merge-units.cjs" \
+        --plan "$OUT/plan/plan.json" --results "$OUT/results" \
+        --out "$OUT/report" --repo . --sarif "$OUT/report/audit.sarif" \
+        --check-packets "$OUT/check-packets" --check-severity low
+      merge_code=$?
+      set -e
+      if [ "$merge_code" -ne 0 ] && [ "$merge_code" -ne 3 ]; then exit "$merge_code"; fi
+      if [ -d "$OUT/check-packets" ] && [ -n "$(ls -A "$OUT/check-packets" 2>/dev/null)" ]; then
+        node "$SKILL/delegate/run-agents.cjs" --harness claude --yes \
+          --packets "$OUT/check-packets" --replies "$OUT/check-results" \
+          --repo . --marker "=== FINDINGS TO CHECK ===" --model "$AUDIT_MODEL" --parallel 4
+        set +e
+        node "$SKILL/unit-review/merge-units.cjs" \
+          --plan "$OUT/plan/plan.json" --results "$OUT/results" \
+          --out "$OUT/report" --repo . --sarif "$OUT/report/audit.sarif" \
+          --verdicts "$OUT/check-results" --check-severity low
+        merge_code=$?
+        set -e
+        if [ "$merge_code" -ne 0 ] && [ "$merge_code" -ne 3 ]; then exit "$merge_code"; fi
+      fi
+      set +e
+      node "$SKILL/unit-review/final-report.cjs" --out "$OUT" --repo .
+      final_code=$?
+      set -e
+      cp -r "$OUT/report" "$OUT/FINAL-REPORT.md" "$OUT/final.json" "$OUT/baseline.json" perf-audit-report/
+      mkdir -p .perf-baseline && cp "$OUT/baseline.json" .perf-baseline/baseline.json
+      if [ "$final_code" -ne 0 ] && [ "$final_code" -ne 3 ]; then exit "$final_code"; fi
   artifacts:
     when: always
     expire_in: 30 days

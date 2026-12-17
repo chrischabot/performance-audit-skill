@@ -62,8 +62,8 @@ If a request is ambiguous between read-only scan and scan-and-apply, ask one con
 | Area | File | Checks | How it loads |
 |------|------|---------|---------------------|
 | Part 1: Measurement and Method | [MEASUREMENT-AND-METHOD.md](MEASUREMENT-AND-METHOD.md) | `1.1`–`1.13` (13) | Governing method for baselines, profiling, verification, and Apply mode |
-| Part 2: Algorithmic Complexity | [PERFORMANCE-CLASSES.md](PERFORMANCE-CLASSES.md) | `2.1`–`2.14` (14) | Universal core (`ORDINARY`) + signal-gated `More to check` (`2.12`, `2.13`) |
-| Part 3: Data Structure Selection | [PERFORMANCE-CLASSES.md](PERFORMANCE-CLASSES.md) | `3.1`–`3.12` (12) | Universal core (`ORDINARY`) + signal-gated `More to check` (`3.6`, `3.8`, `3.11`) |
+| Part 2: Algorithmic Complexity | [PERFORMANCE-CLASSES.md](PERFORMANCE-CLASSES.md) | `2.1`–`2.14` (14) | Always included + signal-gated `More to check` (`2.12`, `2.13`) |
+| Part 3: Data Structure Selection | [PERFORMANCE-CLASSES.md](PERFORMANCE-CLASSES.md) | `3.1`–`3.12` (12) | Always included + signal-gated `More to check` (`3.6`, `3.8`, `3.11`) |
 | Part 4: Memory and Allocation | [MEMORY-AND-ALLOCATION.md](MEMORY-AND-ALLOCATION.md) | `4.1`–`4.15` (15) | Companion file auto-selected by `perf-classes.cjs` |
 | Part 5: CPU and Hardware Sympathy | [CPU-AND-HARDWARE.md](CPU-AND-HARDWARE.md) | `5.1`–`5.9` (9) | Companion file auto-selected by `perf-classes.cjs` (hot-proven only) |
 | Part 6: Concurrency and Locking | [CONCURRENCY-AND-LOCKING.md](CONCURRENCY-AND-LOCKING.md) | `6.1`–`6.15` (15) | Companion file auto-selected by `perf-classes.cjs` |
@@ -74,7 +74,7 @@ If a request is ambiguous between read-only scan and scan-and-apply, ask one con
 | Part 11: Distributed Systems and Data Flow | [DISTRIBUTED-SYSTEMS.md](DISTRIBUTED-SYSTEMS.md) | `11.1`–`11.12` (12) | Companion file auto-selected by `perf-classes.cjs` |
 | Part 12: Runtime- and Language-Specific Concerns | [RUNTIME-AND-LANGUAGE.md](RUNTIME-AND-LANGUAGE.md) | `12.1`–`12.7` (7) | Companion file auto-selected by language/runtime section signals |
 | Part 13: Start-up, Build and Footprint | [STARTUP-BUILD-AND-FOOTPRINT.md](STARTUP-BUILD-AND-FOOTPRINT.md) | `13.1`–`13.4` (4) | Companion file auto-selected by `perf-classes.cjs` |
-| Part 14: Simplification and Doing Less | [PERFORMANCE-CLASSES.md](PERFORMANCE-CLASSES.md) | `14.1`–`14.8` (8) | Universal core (`ORDINARY`) + signal-gated `More to check` (`14.7`) |
+| Part 14: Simplification and Doing Less | [PERFORMANCE-CLASSES.md](PERFORMANCE-CLASSES.md) | `14.1`–`14.8` (8) | Always included + signal-gated `More to check` (`14.7`) |
 
 ## Core principles
 

@@ -26,7 +26,7 @@ Files: next.config.js, next.config.mjs, next.config.cjs, next.config.ts
 - Compression and images: `compress` is `true` by default; `images.unoptimized: true` disables automatic image resizing and modern formats (`[12.6]`).
 - Source maps: `productionBrowserSourceMaps: true` ships source maps and enlarges build/transfer footprint (`[13.2]`).
 - Bundling and tree-shaking: check `optimizePackageImports` for large icon/component barrel libraries (`lucide-react`, `@mui/icons-material`, `lodash`), and check `output: "standalone"` for container cold-start footprint (`[13.2]`, `[13.4]`).
-- Caching: check `Cache-Control` headers in `headers()` and whether dynamic routes disable static/ISR caching unintentionally (`[8.10]`).
+- Caching: check `Cache-Control` headers in `headers()` and whether dynamic routes disable static/ISR caching unintentionally (`[8.10]`). Note version-dependent defaults: in Next.js 14 `fetch()` cached responses by default; starting in Next.js 15 `fetch()`, `GET` route handlers, and client router caches are uncached by default unless opted in (`cache: "force-cache"`, `revalidate`, or `use cache`) — verify the installed Next.js version in `package.json` / lockfile before assuming caching behaviour.
 
 ## Vite
 Files: vite.config.js, vite.config.mjs, vite.config.cjs, vite.config.ts
@@ -62,7 +62,7 @@ Imports: INSTALLED_APPS, django
 
 ## Express / Fastify
 Files: *.js, *.mjs, *.cjs, *.ts, *.mts, *.cts
-Imports: express(), fastify(
+Imports: express(), express.Router(, fastify(
 
 - Node environment: Express disables view caching and runs slower error/template paths when `NODE_ENV` is not `production` (`[5.8]`).
 - Compression and ETags: Express has no response compression middleware enabled by default (`[8.4]`), and `etag` defaults to weak ETags (computed by hashing the full response body in memory).
@@ -91,3 +91,73 @@ Files: Dockerfile, Containerfile, Dockerfile.*, *.dockerfile
 
 - Build and runtime footprint: single-stage images shipping compilers, dev dependencies, and build caches bloat pull time and cold starts (`[13.1]`, `[13.2]`). Check multi-stage builds and `.dockerignore`.
 - Runtime flags: check `NODE_ENV=production`, `PYTHONOPTIMIZE`, JVM container-aware heap limits (`-XX:MaxRAMPercentage`), Go `GOMAXPROCS` awareness for cgroup CPU quotas (`[6.5]`, `[12.5]`).
+
+## FastAPI / Flask / Starlette
+Files: *.py
+Imports: FastAPI(, APIRouter(, Flask(, Starlette(
+
+- Event-loop blocking (FastAPI/Starlette): `async def` endpoints run directly on the asyncio event loop; calling synchronous database drivers, `requests`, or CPU work inside `async def` stalls every concurrent request on that worker (`[6.6]`, `[12.5]`). Plain `def` endpoints run in AnyIO's default 40-thread pool, which can itself saturate under blocking downstream I/O.
+- Serialisation and validation: returning large ORM collections through Pydantic models without projection or pagination incurs per-field Python validation and serialisation overhead (`[8.5]`, `[10.4]`).
+- Worker model: Flask's built-in development server is single-process/unsuitable for load; Gunicorn/Uvicorn worker count and worker class (`sync` vs `uvicorn.workers.UvicornWorker`) govern concurrency vs GIL contention (`[6.5]`, `[12.5]`).
+
+## Ruby on Rails
+Files: config/application.rb, config/environments/production.rb, config/database.yml, config/puma.rb
+Imports: Rails, ActiveRecord, Puma
+
+- Eager loading and N+1: ActiveRecord associations lazy-load by default; missing `includes` / `preload` / `eager_load` in controllers or views causes N+1 queries (`[10.1]`), and `strict_loading` is off by default.
+- Connection pool and Puma threads: `config/database.yml` `pool` defaults to 5; if Puma `max_threads_count` exceeds `pool`, threads block waiting for a DB connection (`[10.7]`).
+- Production flags: check `config.cache_classes = true` / `config.enable_reloading = false`, `config.eager_load = true`, and `config.cache_store` (default memory store is per-process, `[9.8]`).
+
+## Spring Boot / JVM
+Files: application.yml, application.yaml, application.properties, application-*.yml, application-*.yaml, application-*.properties, pom.xml, build.gradle, build.gradle.kts
+
+- Open Session in View (`spring.jpa.open-in-view`): enabled (`true`) by default in Spring Boot, holding a JDBC database connection open across the entire HTTP request rendering phase and silently triggering lazy N+1 queries during JSON serialisation (`[10.1]`, `[10.6]`, `[10.7]`).
+- Connection pool (HikariCP): default `maximum-pool-size` is 10 per instance; verify sizing against PostgreSQL/MySQL connection limits and replicas (`[10.7]`).
+- Hibernate batching: `hibernate.jdbc.batch_size` is unset (`0`) by default, turning bulk saves into individual `INSERT`/`UPDATE` statements (`[10.5]`), and `IDENTITY` ID generation disables JDBC insert batching.
+- JVM heap & GC: check container-aware heap sizing (`-XX:MaxRAMPercentage`), GC choice (`G1GC`, `ZGC`) for latency-sensitive services, and virtual threads / Tomcat thread-pool bounds (`[6.5]`, `[12.5]`).
+
+## Go (`net/http` & `database/sql`)
+Files: *.go
+Imports: net/http, database/sql
+
+- HTTP server and client timeouts: `http.Server` and `http.DefaultClient` have **zero** timeouts by default (`ReadHeaderTimeout`, `ReadTimeout`, `WriteTimeout`, `IdleTimeout`, `Client.Timeout` are all unbounded, `[8.8]`).
+- HTTP transport connection pooling: `http.DefaultTransport` sets `MaxIdleConnsPerHost = 2` (despite `MaxIdleConns = 100`), causing connection churn and TIME_WAIT exhaustion under concurrent requests to the same upstream (`[8.2]`). Creating a new `&http.Transport{}` per request leaks idle connections and skips keep-alive.
+- `database/sql` pooling: `SetMaxOpenConns` defaults to `0` (unlimited!), `SetMaxIdleConns` defaults to `2` (closing and reopening connections under modest concurrency), and `SetConnMaxLifetime` defaults to `0` (`[10.7]`).
+
+## SQLAlchemy
+Files: *.py
+Imports: create_engine, create_async_engine, sqlalchemy
+
+- Pool defaults: `QueuePool` defaults to `pool_size=5` and `max_overflow=10` (15 connections per process) with `pool_pre_ping=False`; check sizing across worker processes and connection staleness (`[10.7]`).
+- Lazy loading: ORM relationships default to `lazy="select"`, firing an extra SQL query per parent row inside loops unless `selectinload` / `joinedload` is used (`[10.1]`).
+- Bulk writes: calling `session.add()` in a loop without `bulk_save_objects` / Core `insert().values(...)` pays per-row ORM unit-of-work overhead (`[10.5]`).
+
+## Redis / Valkey
+Files: redis.conf, valkey.conf, *.redis.conf, *.valkey.conf, docker-compose.yml, docker-compose.yaml, compose.yml, compose.yaml
+Imports: maxmemory, appendonly, redis, valkey
+
+- Eviction policy: `maxmemory` defaults to `0` (unlimited on 64-bit) and `maxmemory-policy` defaults to `noeviction`, causing writes to fail with OOM once memory fills rather than evicting LRU/LFU keys (`[9.3]`).
+- Single-threaded command stalls: `KEYS *`, unbounded `SMEMBERS`/`HGETALL`/`LRANGE 0 -1`, and large `DEL` (instead of `UNLINK`) block the main event loop (`[9.6]`, `[6.6]`).
+- Persistence & pipelining: `appendfsync always` fsyncs on every command (`[7.6]`), whereas pipelining or `MGET`/`MSET` avoids per-key RTTs (`[8.1]`, `[9.11]`).
+
+## PostgreSQL (`postgresql.conf`)
+Files: postgresql.conf, *.postgresql.conf
+Imports: shared_buffers, work_mem, max_connections
+
+- Memory defaults: stock PostgreSQL defaults (`shared_buffers = 128MB`, `work_mem = 4MB`, `effective_cache_size = 4GB`) severely undersize production servers and force disk sorts/hash spills (`[10.2]`, `[10.9]`).
+- Connections & autovacuum: high `max_connections` without PgBouncer degrades snapshot scalability (`[10.7]`), and disabled or overly throttled `autovacuum` causes table/index bloat and transaction-ID wraparound risk (`[10.17]`).
+
+## webpack
+Files: webpack.config.js, webpack.config.cjs, webpack.config.mjs, webpack.config.ts
+Kind: supplement
+
+- Mode and source maps: omitting `mode: "production"` disables minification and tree-shaking (`[5.8]`, `[13.2]`); `devtool: "eval"` or `"inline-source-map"` in production inflates bundle size.
+- Code splitting and caching: check `optimization.splitChunks` and persistent filesystem cache (`cache: { type: "filesystem" }`) for bundle and build speed (`[13.2]`).
+
+## Kubernetes workloads
+Files: *.yaml, *.yml
+Imports: kind: Deployment, kind: StatefulSet, kind: DaemonSet, kind: CronJob
+
+- CPU limits and CFS throttling: setting tight `resources.limits.cpu` on bursty Go/JVM/Node services causes Linux CFS quota throttling spikes in p99 latency, and mismatches between `limits.cpu` and runtime thread pools (`GOMAXPROCS`, `UV_THREADPOOL_SIZE`, JVM `ActiveProcessorCount`) cause oversubscription (`[6.5]`, `[12.5]`).
+- Memory limits and OOMKill: missing `resources.requests`/`limits.memory` or setting JVM/Node max heap above container memory limits triggers abrupt OOMKills under traffic spikes (`[4.5]`, `[4.11]`).
+- Autoscaling lag: HPA scaling on slow or lagging metrics without `minReplicas` headroom or pre-warmed readiness probes causes cold-start cascades during traffic surges (`[11.12]`, `[13.1]`).

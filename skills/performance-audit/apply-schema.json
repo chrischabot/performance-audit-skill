@@ -4,33 +4,51 @@
   "type": "object",
   "required": ["batch_id", "finding_ids", "catalogue_ids", "status", "files_modified", "correctness", "reason"],
   "properties": {
+    "plan_id": { "type": "string", "minLength": 1 },
     "batch_id": { "type": "string", "pattern": "^a\\d{3,4}$" },
     "finding_ids": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
     "catalogue_ids": {
       "type": "array",
       "minItems": 1,
-      "items": { "type": "string", "pattern": "^([1-9]|1[0-4])\\.([1-9]|1[0-7])$" }
+      "items": {
+        "type": "string",
+        "pattern": "^(?:1\\.(?:[1-9]|1[0-3])|2\\.(?:[1-9]|1[0-4])|3\\.(?:[1-9]|1[0-2])|4\\.(?:[1-9]|1[0-5])|5\\.[1-9]|6\\.(?:[1-9]|1[0-5])|7\\.(?:[1-9]|1[0-3])|8\\.(?:[1-9]|1[0-4])|9\\.(?:[1-9]|1[0-1])|10\\.(?:[1-9]|1[0-7])|11\\.(?:[1-9]|1[0-2])|12\\.[1-7]|13\\.[1-4]|14\\.[1-8])$"
+      }
     },
     "status": { "type": "string", "enum": ["kept", "reverted", "deferred", "superseded"] },
+    "proof": { "type": "string", "enum": ["benchmark", "hazard-test"] },
     "files_modified": { "type": "array", "items": { "type": "string" } },
     "baseline": {
       "type": "object",
-      "required": ["command", "metric", "value"],
+      "required": ["command", "metric", "value", "numeric"],
       "properties": {
         "command": { "type": "string", "minLength": 1 },
         "metric": { "type": "string", "minLength": 1 },
         "value": { "type": "string", "minLength": 1 },
+        "numeric": { "type": "number" },
+        "direction": { "type": "string", "enum": ["lower_is_better", "higher_is_better"] },
         "input_scale": { "type": "string" }
       }
     },
     "after": {
       "type": "object",
-      "required": ["command", "metric", "value", "delta"],
+      "required": ["command", "metric", "value", "numeric", "direction", "delta"],
       "properties": {
         "command": { "type": "string", "minLength": 1 },
         "metric": { "type": "string", "minLength": 1 },
         "value": { "type": "string", "minLength": 1 },
+        "numeric": { "type": "number" },
+        "direction": { "type": "string", "enum": ["lower_is_better", "higher_is_better"] },
         "delta": { "type": "string", "minLength": 1 }
+      }
+    },
+    "hazard_proof": {
+      "type": "object",
+      "required": ["command", "before_result", "after_result"],
+      "properties": {
+        "command": { "type": "string", "minLength": 1 },
+        "before_result": { "type": "string", "minLength": 1 },
+        "after_result": { "type": "string", "minLength": 1 }
       }
     },
     "correctness": {

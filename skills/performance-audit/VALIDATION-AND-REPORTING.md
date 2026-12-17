@@ -24,7 +24,7 @@ The parent writes all records to `<output-dir>/findings.json` (top-level JSON ar
 
 ```bash
 node "$SKILL_DIR/validate-findings.cjs" --repo "$TARGET" "$OUT/findings.json"
-node "$SKILL_DIR/validate-coverage-ledger.cjs" "$OUT/coverage-ledger.json" --repo "$TARGET" --findings "$OUT/findings.json" --skill "$SKILL_DIR"
+node "$SKILL_DIR/validate-coverage-ledger.cjs" "$OUT/coverage-ledger.json" --repo "$TARGET" --findings "$OUT/findings.json" --final
 ```
 
 Both validators must exit `0` before Phase 5.

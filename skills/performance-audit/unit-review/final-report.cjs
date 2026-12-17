@@ -3,8 +3,8 @@
 
 /**
  * Joins unit review and all cross-unit passes (plus optional `--also` repeated runs) into one
- * ranked `FINAL-REPORT.md` and `final.json`, ordered by severity and Amdahl impact tier, with
- * complete five-field catalogue records and explicit audit gap disclosure.
+ * ranked `FINAL-REPORT.md`, `final.json`, and combined `baseline.json`, ordered by severity and
+ * Amdahl impact tier, with complete five-field records and explicit audit gap disclosure.
  *
  * Node built-ins only.
  */
@@ -13,6 +13,7 @@ const fs = require("fs");
 const path = require("path");
 const gate = require("../diff-review/gate.cjs");
 const units = require("./merge-units.cjs");
+const crossUnit = require("./cross-unit.cjs");
 const planner = require("./plan-units.cjs");
 const classes = require("../perf-classes.cjs");
 
@@ -65,6 +66,30 @@ function unitReport(dir) {
   return { file: files[0][0], data: files[0][1] };
 }
 
+function readBaselineFiles(dir, unitFile) {
+  const sibling = path.join(path.dirname(unitFile), "baseline.json");
+  const base = readJson(sibling);
+  if (base && base.files && typeof base.files === "object") return base.files;
+  const plans = walk(dir, "plan.json", 0, [], ["raw", "src", "node_modules", ".git", "agents", "apply"]);
+  for (const pf of plans) {
+    const p = readJson(pf);
+    if (p && Array.isArray(p.units)) {
+      const files = {};
+      for (const u of p.units) if (u.blobs) Object.assign(files, u.blobs);
+      if (Object.keys(files).length) return files;
+    }
+  }
+  return {};
+}
+
+function sameEntry(a, b) {
+  const ca = Boolean(a.chain);
+  const cb = Boolean(b.chain);
+  if (ca !== cb) return false;
+  if (ca && cb) return crossUnit.sameChain(a, b);
+  return units.sameDefect(a, b);
+}
+
 function buildSingle(dir, repo) {
   const unit = unitReport(dir);
   if (!unit) throw new Error(`no merged unit review (report/findings.json) in ${dir}`);
@@ -73,27 +98,59 @@ function buildSingle(dir, repo) {
   const scope = Array.isArray(unit.data.scope) ? unit.data.scope : [];
 
   const all = [];
-  const add = (f, step) => {
-    const twin = all.find((g) => units.sameDefect(g, f));
+  const add = (f, step, isChain = false) => {
+    const chain = Boolean(isChain || f.chain);
     const entry = {
-      id: f.id, step, severity: f.severity, confidence: f.confidence, catalogue_id: f.catalogue_id,
-      category: f.category, impact_tier: f.impact_tier || classes.tierForCatalogueId(f.catalogue_id),
-      title: f.title, file: f.file, line: f.line, function: f.function || "", path: f.path || "",
-      evidence: f.evidence, expected_gain: f.expected_gain, risk: f.risk, fix: f.fix || "",
-      check: f.check || null, tracked: f.tracked || null, holds_if: f.holds_if || null,
+      id: f.id,
+      step,
+      ...(chain ? { chain: true } : {}),
+      severity: f.severity,
+      confidence: f.confidence,
+      catalogue_id: f.catalogue_id,
+      category: f.category,
+      impact_tier: f.impact_tier || classes.tierForCatalogueId(f.catalogue_id),
+      title: f.title,
+      file: f.file,
+      line: f.line,
+      function: f.function || "",
+      path: f.path || "",
+      evidence: f.evidence,
+      expected_gain: f.expected_gain,
+      risk: f.risk,
+      fix: f.fix || "",
+      check: f.check || null,
+      tracked: f.tracked || null,
+      holds_if: f.holds_if || null,
+      ...(Array.isArray(f.profile_refs) && f.profile_refs.length ? { profile_refs: f.profile_refs } : {}),
+      ...(f.profile_conflict ? { profile_conflict: f.profile_conflict } : {}),
+      ...(Array.isArray(f.sources) && f.sources.length ? { sources: f.sources } : {}),
+      ...(f.first_seen ? { first_seen: f.first_seen } : {}),
     };
+    const twin = all.find((g) => sameEntry(g, entry));
     if (!twin) { all.push({ ...entry, also: [] }); return; }
     twin.also.push(`${entry.id} (${step})`);
     if (outranks(entry, twin)) Object.assign(twin, { ...entry, also: twin.also });
   };
-  for (const f of unit.data.findings) add(f, "unit review");
+
+  for (const f of unit.data.findings) add(f, "unit review", false);
+
   let outOfScope = 0;
+  const groups = [];
+  const seenGroupKeys = new Set();
   for (const p of passes) {
     outOfScope += Number((p.data.summary && p.data.summary.out_of_scope) || 0);
     const label = (STEPS.find(([k]) => k === p.data.kind) || [null, p.data.kind || "pass"])[1];
+    const isChainPass = p.data.kind === "chains";
     for (const f of p.data.findings) {
       if (scope.length && !planner.inScope(String(f.file || "").replace(/^\.\//, ""), scope)) { outOfScope += 1; continue; }
-      add(f, label);
+      add(f, label, isChainPass);
+    }
+    for (const g of Array.isArray(p.data.groups) ? p.data.groups : []) {
+      if (!g || !Array.isArray(g.ids) || g.ids.length < 2) continue;
+      const key = `${[...new Set(g.ids)].sort().join("|")}::${g.root_cause || ""}`;
+      if (seenGroupKeys.has(key)) continue;
+      seenGroupKeys.add(key);
+      groups.push({ ids: [...new Set(g.ids)], root_cause: g.root_cause || "", severity: g.severity || "medium", pass: p.data.kind || "cross-unit" });
     }
   }
 
@@ -108,19 +165,38 @@ function buildSingle(dir, repo) {
   });
   findings.sort((a, b) => units.findingRank(b) - units.findingRank(a) || (a.file < b.file ? -1 : 1));
 
-  // Unresolved facts for owners (round 2 supersedes round 1 on matching id).
+  // Unresolved facts for owners: key by pass+packet+id so C-1 across passes don't collide,
+  // while round 2 supersedes matching round 1 items by original id.
   const factsMap = new Map();
   const orderedPasses = [...passes].sort((a, b) => (a.data.kind === "round2" ? 1 : 0) - (b.data.kind === "round2" ? 1 : 0));
   for (const p of orderedPasses) {
+    const passKind = p.data.kind || "cross-unit";
     for (const r of p.data.resolutions || []) {
-      if (r.verdict === "unresolved") factsMap.set(r.id, r);
-      else factsMap.delete(r.id);
+      const rPass = r.pass || passKind;
+      const rPkt = r.packet || path.basename(path.dirname(p.file));
+      if (rPass === "round2") {
+        // Supersede any round1 entry with matching original id.
+        for (const key of [...factsMap.keys()]) {
+          const existing = factsMap.get(key);
+          if (existing && (existing.pass === "round1" || !existing.pass) && existing.id === r.id) {
+            factsMap.delete(key);
+          }
+        }
+        const key = `round2:${rPkt}:${r.id}`;
+        if (r.verdict === "unresolved") factsMap.set(key, { ...r, pass: rPass, packet: rPkt });
+        else factsMap.delete(key);
+      } else {
+        const key = `${rPass}:${rPkt}:${r.id}`;
+        if (r.verdict === "unresolved") factsMap.set(key, { ...r, pass: rPass, packet: rPkt });
+        else factsMap.delete(key);
+      }
     }
   }
   const facts = [...factsMap.values()];
 
   const gaps = [];
   if (unit.data.summary.units.missing > 0) gaps.push(`${unit.data.summary.units.missing} unit(s) were not reviewed.`);
+  if (unit.data.summary.rejected_findings > 0) gaps.push(`unit review: ${unit.data.summary.rejected_findings} raw finding(s) failed output schema validation and were dropped.`);
   gaps.push(...planner.checkoutGaps(unit.data.checkout));
   const unchecked = findings.filter((f) => !f.check).length;
   if (unchecked > 0) gaps.push(`${unchecked} finding(s) have no second-check verdict.`);
@@ -128,11 +204,26 @@ function buildSingle(dir, repo) {
   if (badLocs > 0) gaps.push(`${badLocs} finding(s) cite a file or line not found in --repo.`);
   for (const p of passes) {
     if (p.data.summary && p.data.summary.missing > 0) gaps.push(`${p.data.kind}: ${p.data.summary.missing} prompt(s) missing a usable reply.`);
+    if (p.data.summary && p.data.summary.rejected_findings > 0) gaps.push(`${p.data.kind}: ${p.data.summary.rejected_findings} raw finding(s) failed output schema validation and were dropped.`);
+  }
+  for (const it of itemsFiles) {
+    if (it.flows_dropped > 0) gaps.push(`hotpath: ${it.flows_dropped} flow(s) dropped over the ${it.flows} flow limit.`);
+    if (it.groups_dropped > 0) gaps.push(`entry: ${it.groups_dropped} peer group(s) dropped over the ${it.groups} group limit.`);
+    if (Array.isArray(it.unreadable_inventories) && it.unreadable_inventories.length > 0) {
+      gaps.push(`entry: ${it.unreadable_inventories.length} inventory file(s) could not be parsed (${it.unreadable_inventories.map((x) => x.file).join(", ")}).`);
+    }
   }
   const ranKinds = new Set(passes.map((p) => p.data.kind));
   const nothingKinds = new Set(itemsFiles.filter((i) => !i.packets.length).map((i) => i.kind));
   if (!ranKinds.has("round1") && !nothingKinds.has("round1") && ((unit.data.leads || []).length || (unit.data.open || []).length)) {
     gaps.push("cross-unit pass (round1) did not run while leads or open conditions exist.");
+  }
+  const hasVariantEligible = findings.some((f) => f.check && f.check.verdict === "confirmed" && gate.SEVERITIES.indexOf(f.severity) >= gate.SEVERITIES.indexOf("medium"));
+  if (!ranKinds.has("variants") && !nothingKinds.has("variants") && hasVariantEligible) {
+    gaps.push("variant search did not run while confirmed medium+ findings exist.");
+  }
+  if (!ranKinds.has("chains") && !nothingKinds.has("chains") && multipliers.length >= 2) {
+    gaps.push(`compounding chain pass did not run while ${multipliers.length} multiplier findings exist.`);
   }
 
   return {
@@ -142,9 +233,13 @@ function buildSingle(dir, repo) {
     effort: unit.data.effort,
     skill_version: unit.data.skill_version,
     scope,
+    profile: unit.data.profile || null,
+    org_context: unit.data.org_context || null,
+    files: readBaselineFiles(dir, unit.file),
     steps: { ran: [...ranKinds], nothing_to_do: [...nothingKinds] },
     findings,
     multipliers,
+    groups,
     facts,
     dismissed,
     out_of_scope: outOfScope,
@@ -158,7 +253,7 @@ function mergeRuns(runs) {
   const merged = [];
   const addFrom = (list, runIdx) => {
     for (const f of list) {
-      const twin = merged.find((g) => units.sameDefect(g, f));
+      const twin = merged.find((g) => sameEntry(g, f));
       if (!twin) {
         merged.push({ ...f, runs: [runIdx + 1], verdicts: [f.check ? f.check.verdict : "unchecked"] });
       } else {
@@ -180,11 +275,21 @@ function mergeRuns(runs) {
   const findings = merged.filter((f) => !units.isDismissed(f) && !units.isMultiplier(f)).sort((a, b) => units.findingRank(b) - units.findingRank(a));
   const multipliers = merged.filter(units.isMultiplier);
   const dismissed = merged.filter(units.isDismissed);
+
+  const groups = [];
+  const seenGroups = new Set();
+  for (const r of runs) {
+    for (const g of r.groups || []) {
+      const key = `${[...new Set(g.ids)].sort().join("|")}::${g.root_cause || ""}`;
+      if (!seenGroups.has(key)) { seenGroups.add(key); groups.push(g); }
+    }
+  }
+
   const facts = [];
   const seenFacts = new Set();
   for (const r of runs) {
     for (const f of r.facts) {
-      const k = `${f.evidence}|${f.decides}`;
+      const k = `${f.pass || ""}|${f.id}|${f.evidence}|${f.decides}`;
       if (!seenFacts.has(k)) { seenFacts.add(k); facts.push(f); }
     }
   }
@@ -192,8 +297,13 @@ function mergeRuns(runs) {
   const commits = new Set(runs.map((r) => r.commit).filter(Boolean));
   if (commits.size > 1) gaps.push(`Repeated runs audited different commits: ${[...commits].join(", ")}.`);
   runs.forEach((r, i) => r.gaps.forEach((g) => gaps.push(`Run ${i + 1}: ${g}`)));
+
+  const files = {};
+  for (const r of runs) Object.assign(files, r.files || {});
+
   return {
     ...runs[0],
+    files,
     multi: true,
     runs: runs.map((r, i) => ({ run: i + 1, dir: r.dir, commit: r.commit, model: r.model, skill_version: r.skill_version, steps: r.steps })),
     found_by: {
@@ -202,6 +312,7 @@ function mergeRuns(runs) {
     },
     findings,
     multipliers,
+    groups,
     facts,
     dismissed,
     gaps,
@@ -229,10 +340,11 @@ function renderMarkdown(finalData) {
   for (const f of finalData.findings) {
     const verdictTag = f.check ? f.check.verdict : "unchecked";
     const condTag = f.holds_if ? " [CONDITIONAL]" : "";
+    const chainTag = f.chain ? " [CHAIN]" : "";
     const badLoc = f.location_check && f.location_check.status === "bad" ? " [LOCATION UNVERIFIED]" : "";
-    lines.push(`### \`${f.id}\` [${f.severity.toUpperCase()} | ${f.impact_tier}] [${f.catalogue_id}] ${gate.escapeMd(f.title)}${condTag}${badLoc}`);
-    lines.push(`- **Where:** \`${f.file}:${f.line}\`${f.function ? ` (\`${gate.escapeMd(f.function)}\`)` : ""} (from ${f.step})`);
-    lines.push(`- **What:** Catalogue \`${f.catalogue_id}\` (\`${f.category}\`) | Confidence: \`${f.confidence}\` | Second check: \`${verdictTag}\``);
+    lines.push(`### ${gate.codeSpan(f.id)} [${f.severity.toUpperCase()} | ${f.impact_tier}] [${f.catalogue_id}] ${gate.escapeMd(f.title)}${chainTag}${condTag}${badLoc}`);
+    lines.push(`- **Where:** ${gate.codeSpan(`${f.file}:${f.line}`)}${f.function ? ` (${gate.codeSpan(f.function)})` : ""} (from ${f.step})`);
+    lines.push(`- **What:** Check ${gate.codeSpan(f.catalogue_id)} (${gate.codeSpan(f.category)}) | Confidence: ${gate.codeSpan(f.confidence)} | Second check: ${gate.codeSpan(verdictTag)}`);
     if (f.path) lines.push(`- **Path:** ${gate.escapeMd(f.path)}`);
     lines.push(`- **Evidence:** ${gate.escapeMd(f.evidence)}`);
     lines.push(`- **Expected gain:** ${gate.escapeMd(f.expected_gain)}`);
@@ -240,31 +352,56 @@ function renderMarkdown(finalData) {
     if (f.fix) lines.push(`- **Fix:** ${gate.escapeMd(f.fix)}`);
     if (f.holds_if) lines.push(`- **Holds if:** ${gate.escapeMd(f.holds_if)}`);
     if (f.tracked) lines.push(`- **Tracked:** ${gate.escapeMd(f.tracked)}`);
-    if (f.check && f.check.reason) lines.push(`- **Second-check note:** ${gate.escapeMd(f.check.reason)}${f.check.evidence ? ` (\`${f.check.evidence}\`)` : ""}`);
+    if (f.profile_conflict) lines.push(`- **Profile conflict:** ${gate.escapeMd(f.profile_conflict)}`);
+    if (f.sources && f.sources.length) lines.push(`- **Sources:** ${f.sources.map(gate.codeSpan).join(", ")}`);
+    if (f.check && f.check.reason) lines.push(`- **Second-check note:** ${gate.escapeMd(f.check.reason)}${f.check.evidence ? ` (${gate.codeSpan(f.check.evidence)})` : ""}`);
     if (f.also && f.also.length) lines.push(`- **Also reported as:** ${f.also.join(", ")}`);
+    lines.push("");
+  }
+
+  if (finalData.groups && finalData.groups.length) {
+    lines.push(`## Root-cause groups (${finalData.groups.length})`, "");
+    for (const g of finalData.groups) {
+      lines.push(`- **${gate.escapeMd(g.root_cause || "Shared root cause")}** (${g.severity}): ${g.ids.map(gate.codeSpan).join(", ")}`);
+    }
     lines.push("");
   }
 
   lines.push(`## 2. Multipliers (${finalData.multipliers.length})`, "");
   if (!finalData.multipliers.length) lines.push("None.", "");
   for (const m of finalData.multipliers) {
-    lines.push(`- \`${m.id}\` ([${m.catalogue_id}]) \`${m.file}:${m.line}\` — **${gate.escapeMd(m.title)}** | Needs: ${gate.escapeMd((m.check && m.check.would_need) || "hot loop/caller")} | Gives: ${gate.escapeMd((m.check && m.check.would_give) || m.expected_gain)}`);
+    lines.push(`- ${gate.codeSpan(m.id)} ([${m.catalogue_id}]) ${gate.codeSpan(`${m.file}:${m.line}`)} — **${gate.escapeMd(m.title)}** | Needs: ${gate.escapeMd((m.check && m.check.would_need) || "hot loop/caller")} | Gives: ${gate.escapeMd((m.check && m.check.would_give) || m.expected_gain)}`);
   }
 
   lines.push("", `## 3. Facts for the owners (${finalData.facts.length})`, "");
   if (!finalData.facts.length) lines.push("None.", "");
   for (const fact of finalData.facts) {
-    lines.push(`- \`${fact.id}\` (\`${fact.evidence || "unknown"}\`): ${gate.escapeMd(fact.decides || fact.reason)}${fact.claim ? ` — _${gate.escapeMd(fact.claim)}_` : ""}`);
+    const passTag = fact.pass ? ` [${fact.pass}]` : "";
+    lines.push(`- ${gate.codeSpan(fact.id)}${passTag} (${gate.codeSpan(fact.evidence || "unknown")}): ${gate.escapeMd(fact.decides || fact.reason)}${fact.claim ? ` — _${gate.escapeMd(fact.claim)}_` : ""}`);
   }
 
   lines.push("", `## 4. Refuted and negligible (${finalData.dismissed.length})`, "");
   if (!finalData.dismissed.length) lines.push("None.", "");
   for (const d of finalData.dismissed) {
-    lines.push(`- \`${d.id}\` (${d.check.verdict}, [${d.catalogue_id}]) \`${d.file}:${d.line}\` — ${gate.escapeMd(d.title)}: ${gate.escapeMd(d.check.reason)}`);
+    lines.push(`- ${gate.codeSpan(d.id)} (${d.check.verdict}, [${d.catalogue_id}]) ${gate.codeSpan(`${d.file}:${d.line}`)} — ${gate.escapeMd(d.title)}: ${gate.escapeMd(d.check.reason)}`);
   }
 
-  lines.push("", "---", "_Note: Read-only audit findings are source-grounded candidates. Follow [MEASUREMENT-AND-METHOD.md](MEASUREMENT-AND-METHOD.md) and [APPLY-OPTIMIZATIONS.md](APPLY-OPTIMIZATIONS.md) to benchmark baselines and verify every optimisation before merging._");
+  lines.push("", "---", "_Note: Read-only audit findings are source-grounded candidates. Follow `MEASUREMENT-AND-METHOD.md` and `APPLY-OPTIMIZATIONS.md` in the skill directory to benchmark baselines and verify every optimisation before merging._");
   return `${lines.join("\n").trim()}\n`;
+}
+
+function buildCombinedBaseline(merged) {
+  const allFindings = [...merged.findings, ...merged.multipliers, ...merged.dismissed];
+  return {
+    version: units.BASELINE_VERSION,
+    skill_version: merged.skill_version,
+    commit: merged.commit,
+    scope: merged.scope,
+    profile: merged.profile || null,
+    org_context: merged.org_context || null,
+    files: merged.files || {},
+    findings: allFindings.map((f) => Object.fromEntries(units.BASELINE_FIELDS.filter((k) => f[k] !== undefined && f[k] !== null).map((k) => [k, f[k]]))),
+  };
 }
 
 function build(opts) {
@@ -272,9 +409,12 @@ function build(opts) {
   const runs = dirs.map((d) => buildSingle(d, opts.repo));
   const merged = mergeRuns(runs);
   const outDir = path.resolve(opts.out);
-  fs.writeFileSync(path.join(outDir, "final.json"), `${JSON.stringify(merged, null, 2)}\n`, "utf8");
-  fs.writeFileSync(path.join(outDir, "FINAL-REPORT.md"), renderMarkdown(merged), "utf8");
-  return { exit: merged.gaps.length ? EXIT_GAPS : 0, data: merged };
+  const finalJson = { ...merged };
+  delete finalJson.files;
+  fs.writeFileSync(path.join(outDir, "final.json"), `${JSON.stringify(finalJson, null, 2)}\n`, "utf8");
+  fs.writeFileSync(path.join(outDir, "FINAL-REPORT.md"), renderMarkdown(finalJson), "utf8");
+  fs.writeFileSync(path.join(outDir, "baseline.json"), `${JSON.stringify(buildCombinedBaseline(merged), null, 2)}\n`, "utf8");
+  return { exit: merged.gaps.length ? EXIT_GAPS : 0, data: finalJson };
 }
 
 function main(argv = process.argv.slice(2)) {
@@ -294,6 +434,6 @@ function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (require.main === module) process.exit(main());
-
 module.exports = { EXIT_GAPS, STEPS, build, main, parseArgs };
+
+if (require.main === module) process.exit(main());

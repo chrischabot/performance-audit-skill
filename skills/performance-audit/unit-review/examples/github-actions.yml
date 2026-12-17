@@ -1,5 +1,5 @@
 # Example GitHub Actions workflow for scheduled or incremental full-repo performance audits.
-# Keeps baseline.json as an artifact for incremental audits and diff-review mode.
+# Persists combined baseline.json in cache/artifacts for incremental unit reviews and diff-review mode.
 
 name: Performance unit audit
 
@@ -15,6 +15,10 @@ jobs:
   perf-unit-audit:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      SKILL_SHA: "REPLACE_WITH_PINNED_40_CHAR_COMMIT_SHA"
+      CLAUDE_CODE_VERSION: "REPLACE_WITH_PINNED_VERSION"
+      AUDIT_MODEL: "claude-sonnet-4-5"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,26 +28,89 @@ jobs:
         with:
           node-version: 22
 
-      - name: Plan units and run audit
+      - name: Restore prior baseline (if available)
+        uses: actions/cache@v4
+        with:
+          path: /tmp/perf-baseline
+          key: perf-audit-baseline-${{ github.ref_name }}-${{ github.sha }}
+          restore-keys: |
+            perf-audit-baseline-${{ github.ref_name }}-
+
+      - name: Fetch pinned performance-audit-skill and agent CLI
+        run: |
+          mkdir -p /tmp/performance-audit-skill
+          git -C /tmp/performance-audit-skill init
+          git -C /tmp/performance-audit-skill remote add origin https://github.com/chrischabot/performance-audit-skill.git
+          git -C /tmp/performance-audit-skill fetch --depth 1 origin "$SKILL_SHA"
+          git -C /tmp/performance-audit-skill checkout --detach FETCH_HEAD
+          npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+
+      - name: Plan units, run review, second check, and final report
+        id: audit
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
-          git clone --depth 1 https://github.com/chrischabot/performance-audit-skill.git /tmp/performance-audit-skill
           SKILL=/tmp/performance-audit-skill/skills/performance-audit
           OUT=/tmp/perf-audit
-          mkdir -p "$OUT/results"
-          node "$SKILL/unit-review/plan-units.cjs" --repo . --out "$OUT/plan" --skip-symlinks
-          node "$SKILL/delegate/run-agents.cjs" --harness claude --yes \
-            --packets "$OUT/plan/packets" --replies "$OUT/results" \
-            --repo . --marker "=== REVIEW DATA ===" --model claude-sonnet-4-5 --parallel 4
+          mkdir -p "$OUT/results" "$OUT/check-results" perf-audit-report
+
+          PLAN_ARGS=(--repo . --out "$OUT/plan" --skip-symlinks)
+          if [ -f /tmp/perf-baseline/baseline.json ]; then
+            PLAN_ARGS+=(--baseline /tmp/perf-baseline/baseline.json --stale-only)
+          fi
+
+          set +e
+          node "$SKILL/unit-review/plan-units.cjs" "${PLAN_ARGS[@]}"
+          plan_code=$?
+          set -e
+          if [ "$plan_code" -ne 0 ] && [ "$plan_code" -ne 10 ]; then exit "$plan_code"; fi
+
+          if [ "$plan_code" -eq 0 ]; then
+            node "$SKILL/delegate/run-agents.cjs" --harness claude --yes \
+              --packets "$OUT/plan/packets" --replies "$OUT/results" \
+              --repo . --marker "=== REVIEW DATA ===" --model "$AUDIT_MODEL" --parallel 4
+          fi
+
+          # Initial merge + second-check packet generation (capture exit 3 if units were missing).
+          set +e
           node "$SKILL/unit-review/merge-units.cjs" \
             --plan "$OUT/plan/plan.json" --results "$OUT/results" \
-            --out "$OUT/report" --repo . --sarif "$OUT/report/audit.sarif"
-          node "$SKILL/unit-review/final-report.cjs" --out "$OUT" --repo . || true
-          cp -r "$OUT/report" ./perf-audit-report
-          cp "$OUT/FINAL-REPORT.md" "$OUT/final.json" ./perf-audit-report/
+            --out "$OUT/report" --repo . --sarif "$OUT/report/audit.sarif" \
+            --check-packets "$OUT/check-packets" --check-severity low
+          merge_code=$?
+          set -e
+          if [ "$merge_code" -ne 0 ] && [ "$merge_code" -ne 3 ]; then exit "$merge_code"; fi
+
+          if [ -d "$OUT/check-packets" ] && [ -n "$(ls -A "$OUT/check-packets" 2>/dev/null)" ]; then
+            node "$SKILL/delegate/run-agents.cjs" --harness claude --yes \
+              --packets "$OUT/check-packets" --replies "$OUT/check-results" \
+              --repo . --marker "=== FINDINGS TO CHECK ===" --model "$AUDIT_MODEL" --parallel 4
+            set +e
+            node "$SKILL/unit-review/merge-units.cjs" \
+              --plan "$OUT/plan/plan.json" --results "$OUT/results" \
+              --out "$OUT/report" --repo . --sarif "$OUT/report/audit.sarif" \
+              --verdicts "$OUT/check-results" --check-severity low
+            merge_code=$?
+            set -e
+            if [ "$merge_code" -ne 0 ] && [ "$merge_code" -ne 3 ]; then exit "$merge_code"; fi
+          fi
+
+          set +e
+          node "$SKILL/unit-review/final-report.cjs" --out "$OUT" --repo .
+          final_code=$?
+          set -e
+
+          cp -r "$OUT/report" ./perf-audit-report/
+          cp "$OUT/FINAL-REPORT.md" "$OUT/final.json" "$OUT/baseline.json" ./perf-audit-report/
+          mkdir -p /tmp/perf-baseline
+          cp "$OUT/baseline.json" /tmp/perf-baseline/baseline.json
+
+          echo "merge_code=$merge_code" >> "$GITHUB_OUTPUT"
+          echo "final_code=$final_code" >> "$GITHUB_OUTPUT"
+          if [ "$final_code" -ne 0 ] && [ "$final_code" -ne 3 ]; then exit "$final_code"; fi
 
       - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('perf-audit-report/**') != ''
         with:
           name: performance-audit-report
           path: perf-audit-report/

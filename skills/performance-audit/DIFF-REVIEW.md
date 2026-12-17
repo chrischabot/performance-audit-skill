@@ -36,13 +36,15 @@ node "$SKILL_DIR/diff-review/gate.cjs" \
 
 Run step 3 with `--check-packet "$OUT/check.md" --packet "$OUT/packet.md"`. If blocking findings lack `high` confidence, `gate.cjs` exits `3` and writes `$OUT/check.md`. Run a fresh read-only agent on `$OUT/check.md` (marker `=== FINDINGS TO CHECK ===`), save its reply to `$OUT/verdicts.json`, and run `gate.cjs` again with `--verdicts "$OUT/verdicts.json"`.
 
+In the diff gate, a second-check verdict of `confirmed` keeps the finding blocking (using the checker's severity if adjusted), while both `refuted` and `unclear` unblock the PR gate (with `refuted` also omitted from SARIF, Code Quality, and GitHub annotations).
+
 ## Gate policy and exit codes
 
-- `0`: pass (no blocking findings, full diff coverage).
+- `0`: pass (no blocking findings, full diff coverage, all blocking locations verified).
 - `1`: at least one blocking finding at or above `--fail-on` (default `high`) and `--min-confidence` (default `medium`), within `--scope` (`any | file | hunk`).
-- `2`: missing/malformed agent output or usage/file error (never treated as pass).
+- `2`: missing/malformed agent output or usage/file error (never treated as pass; clears stale SARIF/Code Quality/JSON outputs and writes a "Not completed" Markdown report).
 - `3`: second check requested (blocking findings exist without `high` confidence).
-- `4`: no blocking findings, but the diff exceeded `--max-diff-bytes` so coverage is partial (override with `--allow-partial` if desired).
+- `4`: no verified blocking findings, but either an otherwise-blocking finding failed `file:line` location verification against the repository, or the diff exceeded `--max-diff-bytes` so coverage is partial (`--allow-partial` overrides diff truncation only, never unverified locations).
 
 ## Change classifications
 

@@ -1,6 +1,6 @@
 # Part 5: CPU and Hardware Sympathy
-Signals: simd, avx, neon, sse, vectoriz, cache_?line, align, padding, atomic, unsafe, raw_?ptr, virtual, dyn, vtable, trait, inline, lto, codegen_?units, pgo, opt_?level, release, numa, affinity, pin, core, branch, likely, unlikely, modulo, div, stride
-Path signals: simd, kernel, math, codec, crypto, hash, engine, render, sim, physics, dsp, cargo\.toml, cmakelists, makefile, build
+Signals: simd, avx, avx2, neon, sse, vectoriz*, cache_?line, align, alignas, alignof, padding, atomic, _Atomic, memory_order, unsafe, raw_?ptr, virtual, dyn, vtable, trait, inline, lto, codegen_?units, pgo, opt_?level, numa, affinity, sched_setaffinity, branch, likely, unlikely, __builtin_expect, modulo, stride, ring_?buffer, ring, crc32, checksum, uint32_t, uint64_t, size_t
+Path signals: simd, kernel, math, codec, crypto, hash, engine, render, sim, physics, dsp, ring, cargo\.toml, cmakelists, makefile
 
 #### When to use this file
 
@@ -14,8 +14,8 @@ Reach for this file **only for code that is CPU-bound and already proven hot** (
 - Explicitly weigh maintainability and portability risk in `risk`.
 ```
 
-## Cache, branching, and data-level performance classes (subagent_type: `general`)
-Signals: loop, array, stride, matrix, node, pointer, linked, counter, atomic, atomicu, shared, thread, branch, variant, enum, match, simd, checksum, crc, byte, scan, parse
+## Cache, branching, and data-level performance classes
+Signals: loop, array, stride, matrix, node, pointer, linked, counter, atomic, atomicu, shared, thread, branch, variant, enum, match, simd, vectoriz*, checksum, crc, byte, scan, parse, ring, ring_buffer, modulo, head, tail, capacity, align, alignas, cache_line, padding, struct, volatile, uint32, uint64, size_t
 
 **[5.1] Cache locality**
 A main-memory access that misses the processor caches costs on the order of a hundred times more than one that hits, so the arrangement of data often matters more than the instruction count. Look for hot loops that chase pointers through linked nodes or boxed objects, for traversal orders that jump across memory (column-wise iteration over row-major data), and for hot fields separated by cold ones within large records.
@@ -29,8 +29,8 @@ Modern processors guess the outcome of each branch, and a wrong guess costs a pi
 **[5.4] Vectorisation and SIMD**
 Single-instruction multiple-data operations process several values at once, and compilers apply them automatically to simple loops over contiguous data. Look for numerical or byte-processing loops that the compiler cannot vectorise because of data-dependent exits, function calls in the body, possible aliasing, or non-contiguous storage, and for byte scanning, comparison, checksum, or encoding work done one element at a time where vectorised library routines exist.
 
-## Dispatch, arithmetic, and code-layout performance classes (subagent_type: `general`)
-Signals: virtual, dyn, interface, trait, callback, vtable, inline, bounds, index, modulo, rem, div, float, error, log, format, hot, cold
+## Dispatch, arithmetic, and code-layout performance classes
+Signals: virtual, dyn, interface, trait, callback, vtable, inline, bounds, index, modulo, rem, divide, division, float, error, log, format, hot, cold
 
 **[5.5] Dispatch and inlining**
 Indirect calls through interfaces, trait objects, virtual methods, or function pointers prevent inlining and the optimisations that follow from it. Look for dynamic dispatch inside the innermost loops, for small accessor functions that cross module or crate boundaries without inlining, and for callbacks invoked per element where a specialised loop would allow the compiler to see the whole body.
@@ -41,13 +41,13 @@ Safe languages check every indexed access, and division and modulo are far slowe
 **[5.7] Hot and cold path separation**
 Code that handles rare cases, when interleaved with the common path, enlarges it and displaces useful instructions from the cache. Look for large error-handling, logging, or formatting blocks inline in hot functions, and for general routines that test for many special cases before reaching the common one. A fast path for the common case, with the rare cases moved to separate cold functions, is the usual remedy.
 
-## Compiler, build, and machine-topology performance classes (subagent_type: `general`)
+## Compiler, build, and machine-topology performance classes
 Signals: lto, pgo, opt_level, release, debug, assert, target_cpu, march, minify, tree_shake, codegen, cargo, cmake, webpack, vite, esbuild, numa, affinity, pin, core
 
 **[5.8] Compiler and build configuration**
 Build settings can change performance by tens of percent with no source change. Check the optimisation level actually used in production, whether link-time optimisation (LTO) and profile-guided optimisation (PGO) are enabled, whether debug assertions or development modes are left on, whether the target instruction set is needlessly conservative, and for bundled code whether minification and dead-code elimination are applied.
 
-## More performance classes (subagent_type: `general`)
+## More performance classes
 
 **[5.9] NUMA, affinity and core pinning**
 Signals: numa, affinity, sched_setaffinity, pthread_setaffinity, core_pin, socket, multi_socket

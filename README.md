@@ -55,7 +55,7 @@ Core checks (algorithms, data structures, and removing unnecessary work) run on 
 | Distributed systems & data flow | [`DISTRIBUTED-SYSTEMS.md`](skills/performance-audit/DISTRIBUTED-SYSTEMS.md) | Backpressure & bounded queues, load shedding, batching vs latency, idempotency/dedup cost, consistency level, coordination avoidance, fan-out on write vs read, queue consumption, CDC/outbox vs dual writes, service granularity, circuit breakers/bulkheads, scaling behaviour |
 | Language, runtime & LLM calls | [`RUNTIME-AND-LANGUAGE.md`](skills/performance-audit/RUNTIME-AND-LANGUAGE.md) | JS/TS on V8, effect/FP abstractions, Rust, edge/serverless (Workers & Durable Objects), Go/JVM/Python runtimes, browser rendering & layout thrash, LLM prompt-cache stability, context pruning & parallel tool calls |
 | Start-up, build & footprint | [`STARTUP-BUILD-AND-FOOTPRINT.md`](skills/performance-audit/STARTUP-BUILD-AND-FOOTPRINT.md) | Cold-start work, binary/bundle size, per-call re-initialisation of regexes/validators/clients, dependency weight |
-| Framework defaults | [`FRAMEWORK-DEFAULTS.md`](skills/performance-audit/FRAMEWORK-DEFAULTS.md) | Performance-sensitive defaults for Cargo, Cloudflare Workers, Next.js, Vite, Node/TypeScript, Prisma, Django, Express/Fastify, nginx, Envoy, and Docker |
+| Framework defaults | [`FRAMEWORK-DEFAULTS.md`](skills/performance-audit/FRAMEWORK-DEFAULTS.md) | Performance-sensitive defaults for Cargo, Cloudflare Workers, Next.js, Vite, webpack, Node/TypeScript, Prisma, Django, FastAPI/Flask, Rails, Spring Boot/JVM, Go (`net/http` & `database/sql`), SQLAlchemy, Express/Fastify, Redis/Valkey, PostgreSQL, nginx, Envoy, Kubernetes, and Docker |
 
 ## How it works
 
@@ -73,9 +73,11 @@ The saved `baseline.json` feeds both **diff review** (PRs only report regression
 
 Apply mode runs **only when you explicitly ask for edits**:
 
-1. `apply/plan-apply.cjs` filters `final.json` (or `findings.json`) to confirmed, actionable findings, ranks them strictly by leverage tier then severity, excludes hardware micro-optimisations unless `--include-tier4` is passed, and isolates unrelated files into separate batches.
-2. For each batch sequentially, the agent captures a reproducible baseline, implements the smallest clean fix, runs tests/type-checks/lint, re-measures with the exact same benchmark or profiler, **keeps** only proven wins (reverting anything that fails tests or shows no real improvement), and adds a regression guard.
-3. `apply/record-apply.cjs` validates every batch result — rejecting any `kept` entry missing green correctness checks or before/after numbers — and writes `apply-log.json` and `APPLY-REPORT.md`.
+1. `apply/plan-apply.cjs` verifies a clean working tree and matching commit, filters `final.json` (or `findings.json`) to confirmed findings, ranks verified critical hazards first followed by Amdahl leverage tier then severity, keeps multi-file root-cause groups together, excludes Part 5 hardware micro-optimisations (except compiler/build config `5.8`) unless `--include-tier4` is passed, and defers conditional `holds_if` findings unless `--include-conditional` is passed.
+2. For each batch sequentially, `apply/snapshot.cjs --action save` snapshots the working tree before editing, the agent captures a reproducible baseline, implements the smallest clean fix, runs real tests/type-checks/lint, re-measures with the exact same benchmark (or hazard reproduction test), **keeps** only proven wins (`--action patch`), **reverts** non-wins safely via `--action restore` without touching earlier kept batches, and adds a regression guard.
+3. `apply/record-apply.cjs` validates every batch result — enforcing exact batch/finding IDs, real test commands, matching before/after commands and metrics, numeric directional improvement (or `hazard-test` proof), and verified disk changes — and writes `apply-log.json` and `APPLY-REPORT.md`.
+
+For isolated runs (especially deep profiling or Apply-mode benchmarks), see [`containers/README.md`](containers/README.md).
 
 ## Install
 
@@ -141,14 +143,19 @@ node "$SKILL/advise.cjs" --repo .
 # 2. Plan read-only unit packets
 node "$SKILL/unit-review/plan-units.cjs" --repo . --out "$OUT/plan"
 
-# 3. Run reviewers (subagents or delegate/run-agents.cjs), merge, and verify
-node "$SKILL/unit-review/merge-units.cjs" --plan "$OUT/plan/plan.json" --results "$OUT/results" --out "$OUT/report" --repo . --sarif "$OUT/report/audit.sarif"
+# 3. Run reviewers (subagents or delegate/run-agents.cjs), merge, and generate second-check packets
+node "$SKILL/unit-review/merge-units.cjs" --plan "$OUT/plan/plan.json" --results "$OUT/results" --out "$OUT/report" --repo . --sarif "$OUT/report/audit.sarif" --check-packets "$OUT/check-packets" --check-severity low
 
-# 4. Build final ranked report
+# 4. Run fresh read-only checkers on $OUT/check-packets/ -> $OUT/check-results/, then apply verdicts
+node "$SKILL/unit-review/merge-units.cjs" --plan "$OUT/plan/plan.json" --results "$OUT/results" --out "$OUT/report" --repo . --verdicts "$OUT/check-results" --check-severity low
+
+# 5. Build final ranked report and combined baseline.json
 node "$SKILL/unit-review/final-report.cjs" --out "$OUT" --repo .
 
-# 5. Plan and validate measured optimisation batches (when applying fixes)
+# 6. Plan, snapshot, apply, and validate measured optimisation batches (only when applying fixes)
 node "$SKILL/apply/plan-apply.cjs" --findings "$OUT/final.json" --repo . --out "$OUT/apply"
+# Before each batch: node "$SKILL/apply/snapshot.cjs" --plan "$OUT/apply/apply-plan.json" --batch a001 --repo . --action save
+# After each batch:  --action patch (kept) or --action restore (reverted)
 node "$SKILL/apply/record-apply.cjs" --plan "$OUT/apply/apply-plan.json" --results "$OUT/apply/results" --out "$OUT/apply" --repo .
 ```
 

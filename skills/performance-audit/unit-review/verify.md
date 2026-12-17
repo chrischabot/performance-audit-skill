@@ -60,7 +60,7 @@ A false `refuted` hides a real bottleneck; a false `confirmed` wastes engineerin
       "fix_risk": "correctness/durability/staleness/complexity risk",
       "verdict": "confirmed | multiplier | refuted | negligible | unclear",
       "severity": "{{SEVERITIES}}",
-      "impact_tier": "tier-1-order-of-magnitude | tier-2-multiple | tier-3-large-percent | tier-4-hot-proven-micro",
+      "impact_tier": "{{TIERS}}",
       "would_need": "only for multiplier: the hot caller, loop, or scale condition that amplifies it",
       "would_give": "only for multiplier: the compounded impact when triggered",
       "reason": "one or two sentences: the deciding fact",

@@ -123,7 +123,7 @@ Reply with one JSON object and no other text.
   "confidence": "{{CONFIDENCES}}",
   "catalogue_id": "Part.Entry check ID, e.g. 2.2, 6.6, 10.1, 12.7",
   "category": "kebab-case class, e.g. accidentally-quadratic, n-plus-one-query, event-loop-blocking",
-  "impact_tier": "tier-1-order-of-magnitude | tier-2-multiple | tier-3-large-percent | tier-4-hot-proven-micro",
+  "impact_tier": "{{TIERS}}",
   "file": "path of the file where the bottleneck occurs",
   "line": 123,
   "function": "enclosing function, method, or symbol name",

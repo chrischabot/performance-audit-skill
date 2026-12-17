@@ -14,7 +14,7 @@ Reach for this file when code coordinates across multiple processes, services, q
 - Never relax consistency, idempotency, or durability guarantees without stating the exact failure mode and data-consistency risk in `risk`.
 ```
 
-## Backpressure, admission control, and batching performance classes (subagent_type: `general`)
+## Backpressure, admission control, and batching performance classes
 Signals: queue, channel, buffer, backpressure, bounded, unbounded, rate_limit, concurrency_limit, admission, shed, timeout, deadline, cancel, batch, flush, consumer, broker, kafka, sqs, partition, lag, dlq
 
 **[11.1] Backpressure and bounded queues**
@@ -29,7 +29,7 @@ Grouping items into batches amortises fixed costs but makes each item wait for t
 **[11.8] Message queue consumption**
 Throughput through a broker depends on how messages are fetched, acknowledged, and parallelised. Look for consumers that fetch and acknowledge one message at a time, for too few partitions to allow parallel consumption, for consumer lag that grows under normal load, and for a single failing message that blocks its partition because there is no dead-letter path.
 
-## Coordination, consistency, and data-flow topology performance classes (subagent_type: `general`)
+## Coordination, consistency, and data-flow topology performance classes
 Signals: idempotency, dedup, consensus, quorum, linearizable, strong_consistency, distributed_lock, redlock, lease, 2pc, two_phase, fanout, fan_out, dual_write, outbox, cdc, change_stream, index, microservice, forward, proxy
 
 **[11.4] Idempotency and deduplication cost**
@@ -50,7 +50,7 @@ Keeping several stores in agreement through dual writes from application code is
 **[11.10] Service granularity**
 A function call takes nanoseconds and a remote call takes milliseconds, so a boundary drawn through a tight interaction is costly. Look for services that exchange many calls to complete one user request, for data repeatedly serialised to cross a boundary between components that are always deployed together, and for intermediaries that merely forward.
 
-## Cascading failures and scaling performance classes (subagent_type: `general`)
+## Cascading failures and scaling performance classes
 Signals: circuit_breaker, bulkhead, pool, downstream, deadline, propagate, context, cancel, autoscale, scaling, hpa, warm, startup, bottleneck, single_point
 
 **[11.11] Cascading-failure protections**

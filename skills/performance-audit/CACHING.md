@@ -1,6 +1,6 @@
 # Part 9: Caching
-Signals: cache, lru, lfu, ttl, expire, expiry, memoize, memo, redis, memcached, valkey, stale, revalidate, singleflight, invalidat, evict, hit_?ratio, hit_?rate, miss, warm, preload, bloom, negative_?cache, write_?through, write_?behind, cache_?aside
-Path signals: cache, memo, redis, memcache, store, session, cdn, edge
+Signals: cache*, lru, lfu, ttl, expire, expiry, memoiz*, redis, memcached, valkey, stale, revalidat*, singleflight, invalidat*, evict*, hit_?ratio, hit_?rate, warm, preload, bloom, negative_?cache, write_?through, write_?behind, cache_?aside
+Path signals: cache, memo, redis, memcache, valkey, cdn, edge
 
 #### When to use this file
 
@@ -15,8 +15,8 @@ Reach for this file when code reads or writes in-process caches, distributed cac
 - Check every write/update/delete path for invalidation consistency (`[9.4]`).
 ```
 
-## Cache opportunity, stampede, and resilience performance classes (subagent_type: `general`)
-Signals: cache, memo, compute, expensive, config, lookup, stampede, thundering, singleflight, lock, stale, revalidate, ttl, expire, jitter, hot_key, negative, not_found, null, bloom
+## Cache opportunity, stampede, and resilience performance classes
+Signals: cache*, memo*, compute, expensive, config, lookup, stampede, thundering, singleflight, lock, stale, revalidat*, ttl, expir*, jitter, hot_key, negative, not_found, null, bloom
 
 **[9.1] Missing caches and memoisation**
 A result that is expensive to produce, requested repeatedly, and slow to change is a candidate for caching. Look for pure functions called repeatedly with the same arguments, for identical queries or remote calls issued many times within a short window, for derived values recomputed on each access, and for configuration or reference data fetched on every request.
@@ -30,8 +30,8 @@ Lookups for things that do not exist bypass a cache that stores only hits, so ev
 **[9.6] Synchronised expiry and hot keys**
 Entries loaded together with the same lifetime expire together, producing a periodic surge of misses; and a single very popular key can concentrate load on one cache node. Look for uniform lifetimes on bulk-loaded entries, which should be given random jitter, and for individual keys that account for a disproportionate share of traffic, which may need local replication or splitting.
 
-## Bounds, keys, invalidation, and cache architecture performance classes (subagent_type: `general`)
-Signals: lru, lfu, max_size, capacity, evict, invalidat, stale, key, hit_ratio, hit_rate, metric, tier, l1, l2, warm, cold_start, preload, serialize, clone, write_through, write_behind, cache_aside
+## Bounds, keys, invalidation, and cache architecture performance classes
+Signals: cache*, lru, lfu, max_size, capacity, unbounded, evict*, invalidat*, stale, key, hit_ratio, hit_rate, metric, tier, l1, l2, warm, cold_start, preload, serializ*, clone, write_through, write_behind, cache_aside
 
 **[9.3] Bounds and eviction policy**
 A cache without a limit is a memory leak, and a cache with a poor eviction policy discards what it should keep. Look for caches with no maximum size or lifetime, and check that the policy suits the access pattern: least-recently-used for recency-driven workloads, frequency-aware policies such as W-TinyLFU where a few items are persistently popular, and time-based expiry where freshness is the constraint.

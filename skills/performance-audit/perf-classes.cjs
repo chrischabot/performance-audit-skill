@@ -1,14 +1,16 @@
 "use strict";
 
 /**
- * The performance-class blocks of this skill, read directly from the class files at each run so every workflow
+ * The performance-class blocks of this skill, read directly from the check files at each run so every workflow
  * applies one canonical text: unit review, diff review, hot-path pass, deep six-phase audit, and apply mode.
  *
  * Packet selection:
  * - ORDINARY classes (PERFORMANCE-CLASSES.md: Parts 2, 3, 14) are included in every packet.
- * - COMPANION_FILES (Parts 4–13) are scored deterministically from code words and file paths (`Signals:` and
- *   `Path signals:`), selecting the top files, top sections, and matching `More` blocks within COMPANION_LIMITS.
- * - CATALOGUE_PARTS maps Parts 1–14 to their files, impact tiers, and expected check counts.
+ * - COMPANION_FILES (Parts 4–11, 13) are scored deterministically from whole-word `Signals:` and
+ *   segment-anchored `Path signals:`, selecting top files, top sections, and `More` blocks within COMPANION_LIMITS.
+ * - RUNTIME_FILE (Part 12: RUNTIME-AND-LANGUAGE.md) is scored independently so language/runtime guidance
+ *   never crowds out domain companion slots (database, caching, concurrency, memory, network, I/O, etc.).
+ * - A compact one-line index of all 164 checks (`catalogueIndexSummary`) is always available for packets.
  * - prompt-parts.md supplies shared rules, scales, and JSON templates via `withParts()`.
  */
 
@@ -16,7 +18,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 
-// Check-file metadata (Parts 1..14, with Amdahl impact tier).
+// Check-file metadata (Parts 1..14, with Amdahl leverage tier).
 const CATALOGUE_PARTS = Object.freeze({
   1:  { name: "Measurement and Method",                    file: "MEASUREMENT-AND-METHOD.md",       entries: 13, tier: "tier-1-order-of-magnitude", tierRank: 1 },
   2:  { name: "Algorithmic Complexity",                    file: "PERFORMANCE-CLASSES.md",          entries: 14, tier: "tier-1-order-of-magnitude", tierRank: 1 },
@@ -41,21 +43,38 @@ const IMPACT_TIERS = Object.freeze([
   "tier-1-order-of-magnitude",
 ]);
 
-const CATALOGUE_ID_RE = /^([1-9]|1[0-4])\.([1-9]|1[0-7])$/;
+/** Builds the exact regex matching ONLY valid Part.Entry check IDs from CATALOGUE_PARTS. */
+function catalogueIdPattern() {
+  const branches = Object.entries(CATALOGUE_PARTS).map(([part, meta]) => {
+    const n = meta.entries;
+    if (n <= 9) return `${part}\\.[1-${n}]`;
+    return `${part}\\.(?:[1-9]|1[0-${n - 10}])`;
+  });
+  return `^(?:${branches.join("|")})$`;
+}
 
-// The universal ordinary classes of PERFORMANCE-CLASSES.md that every unit/diff reviewer applies.
+const CATALOGUE_ID_RE = new RegExp(catalogueIdPattern());
+
+// Universal core checks always included in every unit/diff packet.
 const ORDINARY = Object.freeze([["PERFORMANCE-CLASSES.md", [
   "Algorithmic complexity",
   "Data structure selection",
   "Simplification and doing less",
 ]]]);
 
-// The cross-unit hot-path blocks applied to each end-to-end flow in the hot-path pass.
+// Cross-unit hot-path blocks applied to each end-to-end flow in the hot-path pass.
 const HOTPATH = Object.freeze([
-  ["PERFORMANCE-CLASSES.md", ["Simplification and doing less"]],
+  ["PERFORMANCE-CLASSES.md", [
+    "Simplification and doing less",
+    "[3.2] Unbounded buffers and queues",
+  ]],
+  ["MEMORY-AND-ALLOCATION.md", [
+    "[4.10] Streaming in place of whole-payload buffering",
+  ]],
   ["DATABASE-AND-STORAGE.md", [
     "## Core discipline (include in every agent prompt for this domain)",
     "[10.1] N+1 queries",
+    "[10.2] Index design",
     "[10.4] Over-fetching and pagination",
     "[10.5] Write batching and prepared statements",
     "[10.6] Transaction scope and isolation",
@@ -65,6 +84,7 @@ const HOTPATH = Object.freeze([
     "[8.5] Serialisation cost",
     "[8.6] Streaming and backpressure across the wire",
     "[8.7] Request coalescing and deduplication",
+    "[8.8] Timeouts, retries and backoff",
   ]],
   ["CACHING.md", [
     "[9.2] Cache stampede prevention",
@@ -81,10 +101,16 @@ const HOTPATH = Object.freeze([
     "[11.6] Coordination avoidance",
     "[11.9] Derived data and change capture",
   ]],
+  ["RUNTIME-AND-LANGUAGE.md", [
+    "[12.7] Model calls in agent systems",
+  ]],
 ]);
 
-// The 10 domain companion class files (Parts 4–13). Tie-break order roughly reflects leverage & frequency.
-const COMPANION_FILES = Object.freeze([
+// Runtime/language file is selected independently so extensions like .ts/.py/.go/.rs don't crowd out domain slots.
+const RUNTIME_FILE = "RUNTIME-AND-LANGUAGE.md";
+
+// The 9 domain companion files (Parts 4–11, 13). Tie-break order reflects leverage & frequency.
+const DOMAIN_COMPANION_FILES = Object.freeze([
   "DATABASE-AND-STORAGE.md",
   "NETWORK-AND-PROTOCOL.md",
   "CACHING.md",
@@ -92,22 +118,26 @@ const COMPANION_FILES = Object.freeze([
   "CONCURRENCY-AND-LOCKING.md",
   "MEMORY-AND-ALLOCATION.md",
   "IO-AND-KERNEL.md",
-  "RUNTIME-AND-LANGUAGE.md",
   "STARTUP-BUILD-AND-FOOTPRINT.md",
   "CPU-AND-HARDWARE.md",
 ]);
 
+// All 10 companion files (9 domain + 1 runtime/language).
+const COMPANION_FILES = Object.freeze([...DOMAIN_COMPANION_FILES, RUNTIME_FILE]);
+
 const COMPANION_LIMITS = Object.freeze({
-  files: 2,
-  sections: 2,
-  bytes: 6144,
-  threshold: 10,
+  files: 4,
+  sections: 3,
+  bytes: 16384,
+  threshold: 4,
+  fallbackThreshold: 3,
   perWord: 8,
   pathWeight: 4,
   paths: 4,
-  more: 2,
+  more: 4,
   moreWords: 2,
-  moreBytes: 1536,
+  moreBytes: 2560,
+  runtimeSections: 2,
 });
 
 const MORE_FILE = "PERFORMANCE-CLASSES.md";
@@ -115,23 +145,38 @@ const SIGNAL_LINE = /^(Signals|Path signals): ?(.*)$/;
 const terms = (line) => line.split(", ").map((t) => t.trim()).filter(Boolean);
 const isBoldStart = (line) => /^\*\*[^*]+\*\*/.test(line);
 
-/** Returns the default impact tier for a catalogue ID like "2.2" or "10.1", or null if invalid. */
+/** Converts a file-level Signals term to a regex fragment: whole-word by default, trailing `*` = prefix, leading `*` = substring. */
+function signalTermToRegex(raw) {
+  let t = raw;
+  const sub = t.startsWith("*");
+  if (sub) t = t.slice(1);
+  const prefix = t.endsWith("*");
+  if (prefix) t = t.slice(0, -1);
+  const left = !sub && /^\w/.test(t) ? "\\b" : "";
+  const right = !prefix && /\w$/.test(t) ? "\\b" : "";
+  return `${left}${t}${right}`;
+}
+
+/** Converts a Path signals term to a segment-anchored regex fragment unless already regex-anchored. */
+function pathTermToRegex(raw) {
+  if (/[\\^$.*+?()[\]|]/.test(raw)) return raw;
+  return `(?:^|[/_.-])${raw}(?:$|[/_.-])`;
+}
+
+/** Returns the canonical impact tier for a check ID like "2.2" or "10.1", or null if invalid. */
 function tierForCatalogueId(id) {
   const m = CATALOGUE_ID_RE.exec(String(id || "").trim());
   if (!m) return null;
-  const part = Number(m[1]);
-  const entry = Number(m[2]);
+  const part = Number(String(id).split(".")[0]);
   const meta = CATALOGUE_PARTS[part];
-  if (!meta || entry < 1 || entry > meta.entries) return null;
-  return meta.tier;
+  return meta ? meta.tier : null;
 }
 
-/** True when `id` is a valid catalogue entry (e.g. "1.1" .. "14.8") within its part's exact entry count. */
 function isValidCatalogueId(id) {
-  return tierForCatalogueId(id) !== null;
+  return CATALOGUE_ID_RE.test(String(id || "").trim());
 }
 
-/** Reads every **[Part.Entry] Title** across all catalogue markdown files in `dir`. */
+/** Reads every **[Part.Entry] Title** across all check files in `dir`. */
 function catalogueIndex(dir = __dirname) {
   const files = [...new Set(Object.values(CATALOGUE_PARTS).map((p) => p.file))];
   const map = new Map();
@@ -143,14 +188,30 @@ function catalogueIndex(dir = __dirname) {
       const id = m[1];
       const title = m[2].trim();
       const part = Number(id.split(".")[0]);
-      if (map.has(id)) throw new Error(`duplicate catalogue entry ${id} in ${file} and ${map.get(id).file}`);
+      if (map.has(id)) throw new Error(`duplicate check entry ${id} in ${file} and ${map.get(id).file}`);
       map.set(id, { id, part, title, file, tier: CATALOGUE_PARTS[part] ? CATALOGUE_PARTS[part].tier : null });
     }
   }
   return map;
 }
 
-/** One block of a class file, by name. Throws when the name is not in the file. */
+/** Compact one-line-per-part index of all 164 check IDs so reviewers can cite any check even when its full section isn't expanded. */
+function catalogueIndexSummary(dir = __dirname) {
+  const idx = catalogueIndex(dir);
+  const lines = ["## Full check index (Parts 1–14)", "", "Reference any check ID below even if its full domain section is not expanded in this packet:", ""];
+  for (const [partStr, meta] of Object.entries(CATALOGUE_PARTS)) {
+    const part = Number(partStr);
+    const items = [];
+    for (let e = 1; e <= meta.entries; e += 1) {
+      const rec = idx.get(`${part}.${e}`);
+      if (rec) items.push(`\`${rec.id}\` ${rec.title}`);
+    }
+    lines.push(`- **Part ${part} (${meta.name}):** ${items.join("; ")}`);
+  }
+  return lines.join("\n");
+}
+
+/** One block of a check file, by name. Throws when the name is not in the file. */
 function classBlock(text, name, file) {
   const lines = text.split("\n");
   if (name.startsWith("## ")) {
@@ -236,13 +297,13 @@ function companionParts(dir = __dirname) {
       if (!list.length) throw new Error(`${file}: no ${name}: line with terms under the title`);
       return list;
     };
-    const words = new RegExp(`(?:${line("Signals").map((t) => (t.startsWith("*") ? t.slice(1) : /^\w/.test(t) ? `\\b${t}` : t)).join("|")})`, "gi");
-    const paths = new RegExp(`(?:${line("Path signals").join("|")})`, "i");
+    const words = new RegExp(`(?:${line("Signals").map(signalTermToRegex).join("|")})`, "gi");
+    const paths = new RegExp(`(?:${line("Path signals").map(pathTermToRegex).join("|")})`, "i");
     const headings = lines.filter((l) => l.startsWith("## ")).map((l) => l.trim());
     const core = headings.find((h) => h.startsWith("## Core discipline"));
     const rules = headings.find((h) => h.startsWith("## Validation rules"));
     if (!core || !rules) throw new Error(`${file}: no Core discipline or Validation rules section`);
-    const sections = headings.filter((h) => /classes \(subagent_type/.test(h) && !h.startsWith("## More performance classes")).map((h) => {
+    const sections = headings.filter((h) => /performance classes\b/i.test(h) && !h.startsWith("## More performance classes")).map((h) => {
       const name = h.replace(/^## /, "").replace(/ \([^)]*\)$/, "");
       const next = lines[lines.findIndex((l) => l.trim() === h) + 1] || "";
       const match = SIGNAL_LINE.exec(next);
@@ -256,10 +317,10 @@ function companionParts(dir = __dirname) {
   return parts;
 }
 
-function companionScores(files, dir = __dirname) {
+function scoreList(fileList, files, dir = __dirname) {
   const text = files.map((f) => f.text).join("\n");
   const parts = companionParts(dir);
-  return COMPANION_FILES.map((file, order) => {
+  return fileList.map((file, order) => {
     const { words, paths } = parts.get(file);
     const counts = new Map();
     for (const m of text.match(words) || []) counts.set(m.toLowerCase(), (counts.get(m.toLowerCase()) || 0) + 1);
@@ -268,6 +329,10 @@ function companionScores(files, dir = __dirname) {
     const score = top.reduce((n, [, c]) => n + Math.min(c, COMPANION_LIMITS.perWord), 0) + pathHits * COMPANION_LIMITS.pathWeight;
     return { file, order, score, words: top.slice(0, 3).map(([w, c]) => `${w} ${c}`), paths: pathHits };
   }).sort((a, b) => b.score - a.score || a.order - b.order);
+}
+
+function companionScores(files, dir = __dirname) {
+  return scoreList(COMPANION_FILES, files, dir);
 }
 
 function codeWords(files) {
@@ -283,6 +348,22 @@ function codeWords(files) {
   return counts;
 }
 
+/** Matches a section-level signal word against extracted code tokens (exact match unless trailing `*` prefix). */
+function wordCount(w, words, known, cache) {
+  if (cache.has(w)) return cache.get(w);
+  const isPrefix = w.endsWith("*");
+  const stem = (isPrefix ? w.slice(0, -1) : w).toLowerCase();
+  let total = 0;
+  if (isPrefix) {
+    for (const k of known) if (k.startsWith(stem)) total += words.get(k);
+  } else {
+    total = words.get(stem) || 0;
+  }
+  const capped = Math.min(total, COMPANION_LIMITS.perWord);
+  cache.set(w, capped);
+  return capped;
+}
+
 const OPEN_FACT = {
   unit: "a candidate that one external scale, schema, or frequency fact decides is an `open` item (or conditional finding with `holds_if`)",
   change: "a step you cannot read lowers `confidence` as your instructions specify",
@@ -295,7 +376,7 @@ function renderCompanions(picks, checks, target) {
     ...(checks.length ? [`The \`More to check\` blocks of ${MORE_FILE} are chosen by their words.`] : []),
   ].join(" ");
   const out = ["## Companion performance classes", "",
-    `${chosen} Apply these sections to the code they fit. They specify what to look for; the rules, five-field catalogue contract, and output format above still decide what you report. Where a section says \`confirmed\` or \`needs_validation\`, use the output format above: ${OPEN_FACT[target]}.`, ""];
+    `${chosen} Apply these sections to the code they fit. They specify what to look for; the rules, five-field requirement, and output format above still decide what you report. Where a section says \`confirmed\` or \`needs_validation\`, use the output format above: ${OPEN_FACT[target]}.`, ""];
   for (const p of picks) {
     out.push(`### From ${p.file}`, "");
     for (const block of [p.core, ...p.sections.map((s) => s.text)]) out.push(block.replace(/^## (.*?)(?: \([^)]*\))?$/m, "#### $1"), "");
@@ -308,50 +389,77 @@ function renderCompanions(picks, checks, target) {
 
 function companionSection(files, dir = __dirname, target = "unit") {
   if (!OPEN_FACT[target]) throw new Error(`companionSection: unknown target ${target}`);
-  const scored = companionScores(files, dir).filter((s) => s.score >= COMPANION_LIMITS.threshold).slice(0, COMPANION_LIMITS.files);
   const parts = companionParts(dir);
   const words = codeWords(files);
   const known = [...words.keys()];
   const uses = new Map();
-  const count = (w) => {
-    if (!uses.has(w)) uses.set(w, Math.min(known.reduce((n, k) => n + (k.startsWith(w) ? words.get(k) : 0), 0), COMPANION_LIMITS.perWord));
-    return uses.get(w);
-  };
+  const count = (w) => wordCount(w, words, known, uses);
+
   const usedBlocks = (blocks) => blocks.map((b, order) => ({ ...b, order, used: b.words.filter((w) => count(w) > 0).length, score: b.words.reduce((n, w) => n + count(w), 0) }))
     .filter((b) => b.used >= COMPANION_LIMITS.moreWords).sort((a, b) => b.score - a.score || a.order - b.order).slice(0, COMPANION_LIMITS.more);
-  let picks = [];
-  for (const s of scored) {
-    const part = parts.get(s.file);
-    const ranked = part.sections.map((sec, order) => ({ ...sec, order, score: sec.words.reduce((n, w) => n + count(w), 0) }))
-      .filter((sec) => sec.score > 0).sort((a, b) => b.score - a.score || a.order - b.order).slice(0, COMPANION_LIMITS.sections);
-    if (!ranked.length) continue;
-    for (const sec of ranked) sec.weight = (s.score * sec.score) / ranked[0].score;
-    picks.push({ ...s, core: part.core, rules: part.rules, sections: ranked, more: usedBlocks(part.more) });
+
+  // 1. Score domain companions (Parts 4–11, 13) separately from runtime/language (Part 12).
+  const allDomain = scoreList(DOMAIN_COMPANION_FILES, files, dir);
+  const above = allDomain.filter((s) => s.score >= COMPANION_LIMITS.threshold);
+  const dropped = [];
+  let domainPicked = above.slice(0, COMPANION_LIMITS.files);
+  for (const extra of above.slice(COMPANION_LIMITS.files)) dropped.push({ file: extra.file, score: extra.score, reason: "file cap" });
+
+  // Small-file / focused-diff fallback: if nothing met threshold, still include up to 2 top domains >= fallbackThreshold.
+  if (!domainPicked.length && allDomain.length) {
+    domainPicked = allDomain.filter((s) => s.score >= COMPANION_LIMITS.fallbackThreshold).slice(0, 2);
   }
+
+  // 2. Score RUNTIME-AND-LANGUAGE.md independently so language guidance never displaces domain checks.
+  const [rtScore] = scoreList([RUNTIME_FILE], files, dir);
+  const runtimePicked = rtScore && rtScore.score >= COMPANION_LIMITS.fallbackThreshold ? [rtScore] : [];
+
+  const buildPick = (s, maxSec) => {
+    const part = parts.get(s.file);
+    const rankedAll = part.sections.map((sec, order) => ({ ...sec, order, score: sec.words.reduce((n, w) => n + count(w), 0) }))
+      .filter((sec) => sec.score > 0).sort((a, b) => b.score - a.score || a.order - b.order);
+    const ranked = rankedAll.slice(0, maxSec);
+    for (const extra of rankedAll.slice(maxSec)) dropped.push({ file: s.file, section: extra.name, score: extra.score, reason: "section cap" });
+    if (!ranked.length) return null;
+    for (const sec of ranked) sec.weight = (s.score * sec.score) / ranked[0].score;
+    return { ...s, core: part.core, rules: part.rules, sections: ranked, more: usedBlocks(part.more) };
+  };
+
+  let picks = [
+    ...domainPicked.map((s) => buildPick(s, COMPANION_LIMITS.sections)),
+    ...runtimePicked.map((s) => buildPick(s, COMPANION_LIMITS.runtimeSections)),
+  ].filter(Boolean);
+
   let checks = usedBlocks(moreChecks(dir));
   const pool = [...picks.flatMap((p) => p.more), ...checks].map((b, i) => ({ b, i })).sort((x, y) => y.b.score - x.b.score || x.i - y.i);
-  while (pool.reduce((n, x) => n + Buffer.byteLength(x.b.text) + 1, 0) > COMPANION_LIMITS.moreBytes) pool.pop();
+  while (pool.reduce((n, x) => n + Buffer.byteLength(x.b.text) + 1, 0) > COMPANION_LIMITS.moreBytes) {
+    const rem = pool.pop();
+    if (rem) dropped.push({ section: rem.b.name, score: rem.b.score, reason: "more byte cap" });
+  }
   const kept = new Set(pool.map((x) => x.b));
   for (const p of picks) p.more = p.more.filter((b) => kept.has(b));
   checks = checks.filter((b) => kept.has(b));
+
   const draw = () => (picks.length || checks.length ? renderCompanions(picks, checks, target) : "");
   let text = draw();
   while (picks.length && Buffer.byteLength(text) > COMPANION_LIMITS.bytes) {
     let low = null;
     for (const p of picks) for (const sec of p.sections) if (!low || sec.weight < low.sec.weight) low = { p, sec };
+    dropped.push({ file: low.p.file, section: low.sec.name, score: low.sec.score, reason: "byte cap" });
     low.p.sections = low.p.sections.filter((sec) => sec !== low.sec);
     picks = picks.filter((p) => p.sections.length);
     text = draw();
   }
   const chosen = picks.map((p) => ({ file: p.file, score: p.score, words: p.words, sections: p.sections.map((sec) => sec.name), more: p.more.map((b) => b.name) }));
   if (checks.length) chosen.push({ file: MORE_FILE, more: checks.map((b) => b.name) });
-  return { text, chosen };
+  return { text, chosen, dropped };
 }
 
 function reviewerSection(dir = __dirname) {
   return ["## Performance classes", "",
-    "These are the universal performance classes of this skill (PERFORMANCE-CLASSES.md: Parts 2, 3, and 14). Apply each class that fits the code, recording all five catalogue fields (Where, What/catalogue_id, Evidence, Expected gain, Risk) in your JSON output.", "",
-    render(ORDINARY, dir)].join("\n");
+    "These are the core performance checks always included for every unit and change (PERFORMANCE-CLASSES.md: Parts 2, 3, and 14). Apply each check that fits the code, recording all five required fields (Where, What/catalogue_id, Evidence, Expected gain, Risk) in your JSON output.", "",
+    render(ORDINARY, dir), "",
+    catalogueIndexSummary(dir)].join("\n");
 }
 
 function candidateRules(dir = __dirname) {
@@ -406,7 +514,12 @@ function withParts(text, vars = {}, dir = __dirname) {
     return renderJson(object, part.oneLine, indent);
   });
   const gate = require("./diff-review/gate.cjs");
-  const values = { SEVERITIES: [...gate.SEVERITIES].reverse().join(" | "), CONFIDENCES: [...gate.CONFIDENCES].reverse().join(" | "), ...vars };
+  const values = {
+    SEVERITIES: [...gate.SEVERITIES].reverse().join(" | "),
+    CONFIDENCES: [...gate.CONFIDENCES].reverse().join(" | "),
+    TIERS: [...IMPACT_TIERS].reverse().join(" | "),
+    ...vars,
+  };
   return filled.replace(/\{\{([A-Z_]+)\}\}/g, (all, name) => (Object.prototype.hasOwnProperty.call(values, name) ? String(values[name]) : all));
 }
 
@@ -429,12 +542,16 @@ module.exports = {
   CATALOGUE_PARTS,
   COMPANION_FILES,
   COMPANION_LIMITS,
+  DOMAIN_COMPANION_FILES,
   HOTPATH,
   IMPACT_TIERS,
   MORE_FILE,
   ORDINARY,
+  RUNTIME_FILE,
   candidateRules,
+  catalogueIdPattern,
   catalogueIndex,
+  catalogueIndexSummary,
   classBlock,
   codeWords,
   companionParts,

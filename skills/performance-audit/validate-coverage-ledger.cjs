@@ -4,7 +4,7 @@
 /**
  * Validates coverage-ledger.json for a deep 14-lane six-phase performance audit.
  * Usage: node validate-coverage-ledger.cjs <path-to-coverage-ledger.json>
- *        [--repo <dir>] [--findings <findings.json>] [--parent <agent-id>] [--unsafe-open]
+ *        [--repo <dir>] [--findings <findings.json>] [--parent <agent-id>] [--final] [--unsafe-open]
  *
  * Node built-ins only.
  */
@@ -33,16 +33,17 @@ const VALID_LANES = new Set([
 const STATUSES = new Set(["planned", "not_applicable", "out_of_scope", "in_progress", "covered", "candidate", "blocked", "deferred"]);
 const ASSIGNED_STATUSES = new Set(["in_progress", "covered", "candidate", "blocked"]);
 const AGENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const FINGERPRINT_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$/;
+const FINGERPRINT_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+[\](){}$#-]*$/;
 const VISIBLE = /[^\s]/;
 const MAX_INPUT_BYTES = 5 * 1024 * 1024;
 
 function parseArgs(argv) {
-  const opts = { file: null, repo: null, findings: null, parent: null, unsafeOpen: false, help: false };
+  const opts = { file: null, repo: null, findings: null, parent: null, final: false, unsafeOpen: false, help: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--help" || arg === "-h") return { ...opts, help: true };
     if (arg === "--unsafe-open") { opts.unsafeOpen = true; continue; }
+    if (arg === "--final") { opts.final = true; continue; }
     if (["--repo", "--findings", "--parent"].includes(arg)) {
       if (i + 1 >= argv.length) throw new Error(`${arg} needs a value`);
       opts[arg.slice(2)] = argv[++i];
@@ -78,7 +79,16 @@ function nonEmptyStr(v) {
   return typeof v === "string" && VISIBLE.test(v);
 }
 
-function validateLedger(data, { repo = null, findings = null, parent = null } = {}) {
+function isInsideRepo(repoReal, targetPath) {
+  try {
+    const real = fs.realpathSync(targetPath);
+    return real === repoReal || real.startsWith(repoReal + path.sep);
+  } catch (_) {
+    return false;
+  }
+}
+
+function validateLedger(data, { repo = null, findings = null, parent = null, final = false } = {}) {
   const errors = [];
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     errors.push("$: expected JSON object with units array");
@@ -88,7 +98,9 @@ function validateLedger(data, { repo = null, findings = null, parent = null } = 
     errors.push("$.units: required non-empty array");
     return errors;
   }
+  const repoReal = repo ? (() => { try { return fs.realpathSync(repo); } catch (_) { return path.resolve(repo); } })() : null;
   const seenIds = new Set();
+  const seenLanes = new Set();
   const ledgerFingerprints = new Set();
 
   data.units.forEach((u, idx) => {
@@ -102,7 +114,15 @@ function validateLedger(data, { repo = null, findings = null, parent = null } = 
     if (!nonEmptyStr(u.workload_boundary)) errors.push(`${at}.workload_boundary: required`);
     if (!nonEmptyStr(u.subsystem)) errors.push(`${at}.subsystem: required`);
     if (!VALID_LANES.has(u.performance_lane)) errors.push(`${at}.performance_lane: invalid lane "${u.performance_lane}"`);
+    else seenLanes.add(u.performance_lane);
     if (!STATUSES.has(u.status)) errors.push(`${at}.status: invalid status "${u.status}"`);
+
+    if (final && (u.status === "planned" || u.status === "in_progress")) {
+      errors.push(`${at}.status: "${u.status}" is not allowed in a --final coverage ledger`);
+    }
+    if (final && u.status === "not_applicable" && !nonEmptyStr(u.not_applicable_reason) && !nonEmptyStr(u.reason)) {
+      errors.push(`${at}.not_applicable_reason: required non-empty string when status is "not_applicable"`);
+    }
 
     if (!Array.isArray(u.starting_paths)) errors.push(`${at}.starting_paths: required array`);
     if (!Array.isArray(u.reviewed_paths)) errors.push(`${at}.reviewed_paths: required array`);
@@ -131,19 +151,31 @@ function validateLedger(data, { repo = null, findings = null, parent = null } = 
             errors.push(`${at}.${listName}: invalid path "${p}"`);
             continue;
           }
-          if (!fs.existsSync(path.join(repo, p))) errors.push(`${at}.${listName}: path "${p}" does not exist in --repo`);
+          const full = path.join(repo, p);
+          if (!fs.existsSync(full)) errors.push(`${at}.${listName}: path "${p}" does not exist in --repo`);
+          else if (!isInsideRepo(repoReal, full)) errors.push(`${at}.${listName}: path "${p}" escapes --repo via symlink`);
         }
       }
     }
   });
 
-  if (Array.isArray(findings)) {
-    for (const f of findings) {
-      if (f && f.fingerprint && !ledgerFingerprints.has(f.fingerprint)) {
-        errors.push(`findings fingerprint "${f.fingerprint}" is not referenced by any coverage unit`);
-      }
-      if (f && f.coverage_id && !seenIds.has(f.coverage_id)) {
-        errors.push(`finding "${f.id}" references unknown coverage_id "${f.coverage_id}"`);
+  if (final) {
+    for (const lane of VALID_LANES) {
+      if (!seenLanes.has(lane)) errors.push(`$.units: missing performance_lane "${lane}" in --final coverage ledger`);
+    }
+  }
+
+  if (findings !== null && findings !== undefined) {
+    if (!Array.isArray(findings)) {
+      errors.push("findings: expected a top-level JSON array");
+    } else {
+      for (const f of findings) {
+        if (f && f.fingerprint && !ledgerFingerprints.has(f.fingerprint)) {
+          errors.push(`findings fingerprint "${f.fingerprint}" is not referenced by any coverage unit`);
+        }
+        if (f && f.coverage_id && !seenIds.has(f.coverage_id)) {
+          errors.push(`finding "${f.id}" references unknown coverage_id "${f.coverage_id}"`);
+        }
       }
     }
   }
@@ -154,7 +186,7 @@ function main(argv = process.argv.slice(2)) {
   let opts;
   try { opts = parseArgs(argv); } catch (e) { process.stderr.write(`validate-coverage-ledger: ${e.message}\n`); return 2; }
   if (opts.help) {
-    process.stdout.write("Usage: node validate-coverage-ledger.cjs <coverage-ledger.json> [--repo <dir>] [--findings <findings.json>] [--parent <agent-id>] [--unsafe-open]\n");
+    process.stdout.write("Usage: node validate-coverage-ledger.cjs <coverage-ledger.json> [--repo <dir>] [--findings <findings.json>] [--parent <agent-id>] [--final] [--unsafe-open]\n");
     return 0;
   }
   let data;
@@ -169,7 +201,7 @@ function main(argv = process.argv.slice(2)) {
     try { findings = JSON.parse(readRegularUtf8(opts.findings, { label: "findings.json", unsafeOpen: opts.unsafeOpen })); }
     catch (e) { process.stderr.write(`validate-coverage-ledger: cannot read --findings: ${e.message}\n`); return 2; }
   }
-  const errors = validateLedger(data, { repo: opts.repo, findings, parent: opts.parent });
+  const errors = validateLedger(data, { repo: opts.repo, findings, parent: opts.parent, final: opts.final });
   if (errors.length) {
     for (const err of errors) process.stderr.write(`${err}\n`);
     return 1;
@@ -178,6 +210,6 @@ function main(argv = process.argv.slice(2)) {
   return 0;
 }
 
-if (require.main === module) process.exit(main());
+module.exports = { FINGERPRINT_RE, VALID_LANES, main, validateLedger };
 
-module.exports = { VALID_LANES, main, validateLedger };
+if (require.main === module) process.exit(main());

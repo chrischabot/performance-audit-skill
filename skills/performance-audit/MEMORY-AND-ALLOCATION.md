@@ -1,6 +1,6 @@
 # Part 4: Memory and Allocation
-Signals: alloc, malloc, free, clone, copy, buffer, bytebuffer, bytes, slice, stream, arena, pool, weakref, mmap, gc, heap, retain, leak, subscribe, listener, setinterval, stringbuilder, concat, utf8, utf16, readfile, readfilesync, readall, structuredclone, deepcopy
-Path signals: mem, alloc, pool, arena, buffer, stream, cache, parser, codec, worker, runtime
+Signals: alloc*, malloc, calloc, realloc, memcpy, memmove, clone, deepcopy, structuredClone, buffer, bytebuffer, ring_?buffer, ringbuffer, slice, stream, arena, sync_?pool, weakref, weakmap, mmap, gc, heap, rss, retain, leak, addEventListener, removeEventListener, subscribe, unsubscribe, setInterval, clearInterval, stringbuilder, utf8, utf16, readFile, readFileSync, readAll
+Path signals: mem, alloc, pool, arena, buffer, ring, stream, parser, codec, runtime
 
 #### When to use this file
 
@@ -15,8 +15,8 @@ Reach for this file when code handles buffers, streams, parsers, large payloads,
 - Distinguish genuine leaks (reachable objects that grow without bound) from bounded caches or one-time startup allocations.
 ```
 
-## Hot-path allocation and copying performance classes (subagent_type: `general`)
-Signals: alloc, clone, copy, slice, buffer, concat, format, string, builder, spread, pool, arena, scratch, temporary, bytes
+## Hot-path allocation and copying performance classes
+Signals: alloc*, clone, copy, slice, buffer, concat, format, string, builder, spread, pool, arena, scratch, temporary, bytes
 
 **[4.1] Allocations on hot paths**
 Each allocation costs time in the allocator and later in reclamation, and scatters data across memory. Using the allocation profile (or hot-loop inspection), look for per-iteration or per-request allocation of temporary objects, closures, boxed numbers, intermediate arrays, formatted strings, and error objects created on paths where no error occurs. The aim is for the hot path to allocate nothing, or a small fixed amount.
@@ -33,8 +33,8 @@ A view refers to a region of existing memory without duplicating it. Look for su
 **[4.9] String construction and encoding**
 Strings are immutable in most languages, so building them piecemeal creates many intermediates, and converting between encodings copies the content. Look for strings assembled in loops without a builder, for repeated conversion between text and bytes or between UTF-8 and UTF-16, for formatting calls on hot paths, and for strings used as composite keys where a tuple or integer would serve.
 
-## Leaks, retention, and GC pressure performance classes (subagent_type: `general`)
-Signals: leak, retain, map, registry, listener, subscribe, unsubscribe, timer, setinterval, closure, weakmap, weakref, gc, heap, finalizer, evict
+## Leaks, retention, and GC pressure performance classes
+Signals: leak, retain*, map, registry, listener, subscribe, unsubscribe, timer, setinterval, closure, weakmap, weakref, gc, heap, finalizer, evict*
 
 **[4.5] Leaks and unbounded growth**
 In managed runtimes a leak is memory that remains reachable but will never be used. Look for maps and caches with insertion but no eviction, for registries keyed by request, session, or connection identifier whose entries are not removed on completion (including error paths), for event listeners and subscriptions never unregistered, for timers never cancelled, and for any module-level collection that only grows.
@@ -48,7 +48,7 @@ The size of each object, multiplied by its population, determines memory use and
 **[4.8] Garbage collector pressure**
 In collected runtimes, a high allocation rate drives frequent collections, and a large live heap makes each major collection longer. Look for time spent in collection in the profile, for pause times in latency traces, for short-lived objects that survive just long enough to be promoted to the old generation, and for very large object graphs that the collector must traverse repeatedly.
 
-## Streaming, laziness, and peak-memory performance classes (subagent_type: `general`)
+## Streaming, laziness, and peak-memory performance classes
 Signals: stream, pipe, chunk, readfile, readall, buffer, export, upload, download, lazy, eager, generator, iterator, peak, oom, concurrency
 
 **[4.10] Streaming in place of whole-payload buffering**
@@ -60,7 +60,7 @@ Eager evaluation computes values that may never be used; lazy evaluation defers 
 **[4.15] Peak memory and budgets**
 The peak, and not the average, determines whether a process is killed or begins to swap. Look for stages that hold both the input and the output of a transformation at once, for concurrency that multiplies per-task memory without a limit, and for the absence of any stated memory budget per request or per worker against which usage could be checked.
 
-## More performance classes (subagent_type: `general`)
+## More performance classes
 
 **[4.12] Allocator choice and fragmentation**
 Signals: jemalloc, mimalloc, tcmalloc, malloc, allocator, rss, fragmentation, heap

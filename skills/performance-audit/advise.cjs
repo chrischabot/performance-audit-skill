@@ -189,7 +189,9 @@ function advise(opts) {
     const vAgents = Math.min(10, Math.max(1, Math.ceil(units / COST.unitsPerVariant)));
     steps.push({ name: "Variant search", agents: vAgents, detail: "Searches for other occurrences of confirmed medium/high/critical bottlenecks" });
     totalAgents += vAgents;
-    steps.push({ name: "Final ranked report", agents: 0, detail: "final-report.cjs -> FINAL-REPORT.md + final.json + baseline.json" });
+    steps.push({ name: "Compounding chain pass (conditional)", agents: 1, detail: "Runs when second check yields >= 2 multiplier findings; traces multiplicative hot-path chains" });
+    totalAgents += 1;
+    steps.push({ name: "Final ranked report", agents: 0, detail: "final-report.cjs -> FINAL-REPORT.md + final.json + combined baseline.json" });
     if (opts.request === "apply") {
       steps.push({ name: "Apply mode (measured batches)", agents: 1, detail: "apply/plan-apply.cjs -> Part 1 baseline -> sequential test+benchmark-verified patches -> apply/record-apply.cjs" });
     }
@@ -254,6 +256,6 @@ function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (require.main === module) process.exit(main());
-
 module.exports = { advise, detectMeasurementTools, main, parseArgs, rankSecondPass, renderAdvice };
+
+if (require.main === module) process.exit(main());

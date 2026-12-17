@@ -247,7 +247,7 @@ function renderFileBlock(f) {
     return `### \`${visible(f.path)}\` (${f.lines} lines, ${f.bytes} bytes — above inline limit; read in parts with file read tools)`;
   }
   const numbered = f.text.map((line, i) => `${String(i + 1).padStart(5)}: ${line}`).join("\n");
-  const fence = "```";
+  const fence = gate.fenceFor(numbered);
   return `### \`${visible(f.path)}\` (${f.lines} lines)\n\n${fence}\n${numbered}\n${fence}`;
 }
 
@@ -267,10 +267,12 @@ function build(opts) {
     baseline = JSON.parse(fs.readFileSync(opts.baseline, "utf8"));
   }
 
-  const effectiveScope = [
-    ...(opts.scope.length ? opts.scope : (baseline && Array.isArray(baseline.scope) ? baseline.scope.filter((s) => !s.startsWith("!")) : [])),
+  const normScope = (s) => (s.startsWith("!") ? `!${s.slice(1).replace(/^\.\//, "").replace(/\/+$/, "")}` : s.replace(/^\.\//, "").replace(/\/+$/, ""));
+  const baseScopes = !opts.scope.length && baseline && Array.isArray(baseline.scope) ? baseline.scope : [];
+  const effectiveScope = [...new Set([
+    ...(opts.scope.length ? opts.scope : baseScopes),
     ...opts.exclude.map((e) => `!${e.replace(/^\.\//, "").replace(/\/+$/, "")}`),
-  ].map((s) => (s.startsWith("!") ? `!${s.slice(1).replace(/^\.\//, "").replace(/\/+$/, "")}` : s.replace(/^\.\//, "").replace(/\/+$/, "")));
+  ].map(normScope))];
 
   const listed = listFiles(repo);
   const state = checkoutState(repo);
@@ -366,7 +368,12 @@ function build(opts) {
     let packetRel = null;
     if (!(opts.staleOnly && current)) {
       const unitPaths = new Set(u.files.map((f) => f.path));
-      const prev = baselineFindings.filter((f) => unitPaths.has(f.file)).slice(0, LIMITS.previousFindings);
+      const prev = baselineFindings.filter((f) => {
+        if (!unitPaths.has(f.file)) return false;
+        if (f.status === "rejected") return false;
+        if (f.check && (f.check.verdict === "refuted" || f.check.verdict === "negligible")) return false;
+        return true;
+      }).slice(0, LIMITS.previousFindings);
       const matchedHp = profileText ? focusProfile(profileText, [...unitPaths]).matched : [];
 
       const parts = [
@@ -374,7 +381,6 @@ function build(opts) {
         baseClassSection,
         ...(comp.text ? [comp.text] : []),
         ...(fw.text ? [fw.text] : []),
-        ...(orgSec.text ? [orgSec.text] : []),
         DATA_MARKER,
         "## Unit metadata",
         `- Unit ID: \`${u.id}\``,
@@ -385,10 +391,11 @@ function build(opts) {
           ? `From \`${profilePath}\`${matchedHp.length ? ` (matched hot paths: ${matchedHp.join(", ")})` : ""}:\n\n${profileText.trim()}`
           : "No `PERFORMANCE-PROFILE.md` found in this repository.",
       ];
+      if (orgSec.text) parts.push(orgSec.text);
       if (prev.length) {
         parts.push("## Findings of the last audit", "", ...prev.map((p) => `- \`${p.id}\` (${p.severity}, [${p.catalogue_id}]) \`${p.file}:${p.line}\` — ${p.title}`));
       }
-      parts.push("## Files of this unit", "", ...u.files.map(renderFileBlock));
+      parts.push("## Files of this unit", "", ...u.files.map(renderFileBlock), gate.endMarker(DATA_MARKER));
       packetRel = `packets/${u.id}.md`;
       fs.writeFileSync(path.join(outDir, packetRel), `${parts.join("\n\n")}\n`, "utf8");
       written += 1;
@@ -403,6 +410,7 @@ function build(opts) {
       current,
       packet: packetRel,
       companions: comp.chosen,
+      ...(comp.dropped.length ? { companions_dropped: comp.dropped } : {}),
       frameworks: fw.chosen,
       ...(orgSec.chosen.length ? { org_context: orgSec.chosen } : {}),
     });
@@ -419,6 +427,7 @@ function build(opts) {
     repo,
     commit: commitOf(repo),
     scope: effectiveScope,
+    ...(opts.baseline ? { baseline_path: path.resolve(opts.baseline) } : {}),
     profile: profileInfo,
     org_context: org ? { source: org.source, sha256: org.sha256, skipped: org.skipped } : null,
     symlinks: { accepted: opts.acceptSymlinks, skipped: opts.skipSymlinks, links },
@@ -459,8 +468,6 @@ function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (require.main === module) process.exit(main());
-
 module.exports = {
   CODE,
   CONFIG,
@@ -485,3 +492,5 @@ module.exports = {
   scopeParts,
   scopeText,
 };
+
+if (require.main === module) process.exit(main());

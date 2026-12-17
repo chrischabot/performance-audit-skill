@@ -1,6 +1,6 @@
 # Part 6: Concurrency and Locking
-Signals: mutex, rwlock, lock, unlock, synchronized, atomic, compare_and_swap, cas, thread, threadpool, worker, channel, async, await, promise, future, spawn, tokio, goroutine, semaphore, condvar, notify, notify_all, sleep, poll, spin, timer, settimeout, setinterval, event_loop
-Path signals: sync, lock, concur, async, worker, pool, queue, sched, runtime, actor, task, thread
+Signals: mutex, rwlock, lock, unlock, synchronized, atomic, compare_?and_?swap, threadpool, worker_?threads, chan, channel, async, await, promise, future, spawn, tokio, goroutine, waitgroup, errgroup, wg\.(?:add|done|wait), semaphore, condvar, notify_?all, notify_?one, spinlock, setTimeout, setInterval, event_?loop, promise\.all, join_all, asyncio\.gather, go\s+func
+Path signals: sync, lock, concur, async, worker, pool, queue, sched, actor, task, thread
 
 #### When to use this file
 
@@ -15,7 +15,7 @@ Reach for this file when code uses locks, atomics, thread pools, async/await run
 - Check both extremes of concurrency: sequential waits that waste wall time AND unbounded fan-out that exhausts memory, sockets, or downstream capacity.
 ```
 
-## Locking, contention, and ownership performance classes (subagent_type: `general`)
+## Locking, contention, and ownership performance classes
 Signals: mutex, rwlock, lock, unlock, synchronized, critical, shard, atomic, cas, rcu, arc, shared, counter, stats, refcount, priority, fair
 
 **[6.1] Lock contention and critical-section length**
@@ -36,8 +36,8 @@ A single counter updated by every thread becomes a point of cache-line contentio
 **[6.14] Convoys, starvation and priority inversion**
 Fair locks can form convoys in which threads queue behind a slow holder; unfair ones can starve a waiter; and a low-priority holder can delay a high-priority waiter. Look for latency spikes correlated with one lock, for background work that shares a lock with the request path, and for long-running tasks sharing a pool or queue with short ones, which calls for separate pools.
 
-## Async runtimes, event loops, and concurrency bounds performance classes (subagent_type: `general`)
-Signals: async, await, promise, future, spawn, tokio, event_loop, sync, fs, hash, compress, sort, promise_all, join_all, gather, semaphore, concurrency, worker, batch, task, channel
+## Async runtimes, event loops, and concurrency bounds performance classes
+Signals: async, await, promise, future, spawn, tokio, event_loop, sync, fs, hash, compress, sort, promise_all, join_all, gather, semaphore, concurrency, worker, batch, task, chan, channel, go, goroutine, waitgroup, errgroup, fanout, fan_out
 
 **[6.5] Context switches and thread counts**
 Each context switch costs direct time and the loss of warm caches. Look for thread pools much larger than the core count running processor-bound work, for a thread created per request or per connection, for work handed between threads several times within one operation, and for high context-switch rates in scheduler statistics. Pools sized to the cores for computation, and asynchronous I/O for waiting, reduce the switching.
@@ -57,7 +57,7 @@ Processor-bound work over independent items can be divided among cores. Look for
 **[6.10] Task granularity and asynchronous overhead**
 Tasks, futures, promises, and channel messages each carry a fixed cost, which dominates when the work per unit is tiny. Look for a task spawned or a message sent per element where batching would amortise the cost, for asynchronous functions on hot paths that never actually wait, and for deep chains of trivial asynchronous wrappers.
 
-## Wakeups, polling, and timers performance classes (subagent_type: `general`)
+## Wakeups, polling, and timers performance classes
 Signals: notify, notify_all, broadcast, condvar, sleep, poll, spin, interval, timer, timeout, schedule, cron, jitter, wakeup
 
 **[6.11] Thundering herds on wakeup**
