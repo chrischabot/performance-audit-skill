@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SKILL="$ROOT/skills/performance-audit"
+
+echo "==> Running core skill, catalogue, defaults, advisor, and validator tests"
+node --test "$SKILL"/*.test.cjs
+
+echo "==> Running diff-review tests"
+node --test "$SKILL"/diff-review/*.test.cjs
+
+echo "==> Running unit-review tests"
+node --test "$SKILL"/unit-review/*.test.cjs
+
+echo "==> Running apply pipeline tests"
+node --test "$SKILL"/apply/*.test.cjs
+
+echo "==> Running delegation tests"
+node --test "$SKILL"/delegate/*.test.cjs
+if command -v python3 >/dev/null 2>&1; then
+  python3 -B "$SKILL"/delegate/omp-source.test.py
+fi
+
+echo "==> All performance-audit-skill tests passed."

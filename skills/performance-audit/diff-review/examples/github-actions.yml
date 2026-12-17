@@ -1,0 +1,72 @@
+# Example GitHub Actions workflow for performance diff review on pull requests.
+# Copy to .github/workflows/performance-diff-review.yml and configure your pinned
+# skill copy and agent CLI credentials.
+
+name: Performance diff review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+  security-events: write
+
+jobs:
+  perf-diff-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Clone pinned performance-audit-skill
+        run: |
+          git clone --depth 1 https://github.com/chrischabot/performance-audit-skill.git /tmp/performance-audit-skill
+
+      - name: Build performance diff review packet
+        id: packet
+        run: |
+          mkdir -p /tmp/perf-diff
+          set +e
+          node /tmp/performance-audit-skill/skills/performance-audit/diff-review/build-packet.cjs \
+            --repo . \
+            --base "origin/${GITHUB_BASE_REF}" \
+            --head HEAD \
+            --out /tmp/perf-diff/packet.md \
+            --meta /tmp/perf-diff/meta.json
+          code=$?
+          set -e
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" -ne 0 ] && [ "$code" -ne 10 ]; then exit "$code"; fi
+
+      - name: Run read-only reviewer agent
+        if: steps.packet.outputs.exit_code == '0'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          # Replace with your approved read-only agent CLI (Claude Code, OpenCode, Codex, etc.)
+          claude -p "$(cat /tmp/perf-diff/packet.md)" \
+            --tools Read,Grep,Glob \
+            --permission-mode dontAsk \
+            --output-format json > /tmp/perf-diff/reply.json
+
+      - name: Gate and emit reports
+        if: steps.packet.outputs.exit_code == '0'
+        run: |
+          node /tmp/performance-audit-skill/skills/performance-audit/diff-review/gate.cjs \
+            --input /tmp/perf-diff/reply.json \
+            --meta /tmp/perf-diff/meta.json \
+            --repo . \
+            --fail-on high \
+            --min-confidence medium \
+            --markdown /tmp/perf-diff/comment.md \
+            --sarif /tmp/perf-diff/perf-diff.sarif \
+            --json /tmp/perf-diff/result.json \
+            --github-annotations

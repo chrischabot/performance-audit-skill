@@ -1,0 +1,50 @@
+# Example GitHub Actions workflow for scheduled or incremental full-repo performance audits.
+# Keeps baseline.json as an artifact for incremental audits and diff-review mode.
+
+name: Performance unit audit
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  perf-unit-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Plan units and run audit
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          git clone --depth 1 https://github.com/chrischabot/performance-audit-skill.git /tmp/performance-audit-skill
+          SKILL=/tmp/performance-audit-skill/skills/performance-audit
+          OUT=/tmp/perf-audit
+          mkdir -p "$OUT/results"
+          node "$SKILL/unit-review/plan-units.cjs" --repo . --out "$OUT/plan" --skip-symlinks
+          node "$SKILL/delegate/run-agents.cjs" --harness claude --yes \
+            --packets "$OUT/plan/packets" --replies "$OUT/results" \
+            --repo . --marker "=== REVIEW DATA ===" --model claude-sonnet-4-5 --parallel 4
+          node "$SKILL/unit-review/merge-units.cjs" \
+            --plan "$OUT/plan/plan.json" --results "$OUT/results" \
+            --out "$OUT/report" --repo . --sarif "$OUT/report/audit.sarif"
+          node "$SKILL/unit-review/final-report.cjs" --out "$OUT" --repo . || true
+          cp -r "$OUT/report" ./perf-audit-report
+          cp "$OUT/FINAL-REPORT.md" "$OUT/final.json" ./perf-audit-report/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: performance-audit-report
+          path: perf-audit-report/
+          retention-days: 30

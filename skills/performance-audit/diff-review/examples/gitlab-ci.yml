@@ -1,0 +1,39 @@
+# Example GitLab CI job for performance diff review on merge requests.
+
+performance-diff-review:
+  stage: test
+  image: node:22
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - git clone --depth 1 https://github.com/chrischabot/performance-audit-skill.git /tmp/performance-audit-skill
+    - mkdir -p /tmp/perf-diff
+    - |
+      set +e
+      node /tmp/performance-audit-skill/skills/performance-audit/diff-review/build-packet.cjs \
+        --repo . --out /tmp/perf-diff/packet.md --meta /tmp/perf-diff/meta.json
+      code=$?
+      set -e
+      if [ "$code" -eq 10 ]; then echo "Nothing reviewable changed"; exit 0; fi
+      if [ "$code" -ne 0 ]; then exit "$code"; fi
+    - |
+      # Invoke your read-only agent CLI to produce /tmp/perf-diff/reply.json
+      claude -p "$(cat /tmp/perf-diff/packet.md)" --tools Read,Grep,Glob --permission-mode dontAsk --output-format json > /tmp/perf-diff/reply.json
+    - |
+      node /tmp/performance-audit-skill/skills/performance-audit/diff-review/gate.cjs \
+        --input /tmp/perf-diff/reply.json \
+        --meta /tmp/perf-diff/meta.json \
+        --repo . \
+        --fail-on high \
+        --markdown perf-comment.md \
+        --codequality gl-perf-codequality.json \
+        --json perf-result.json
+  artifacts:
+    when: always
+    reports:
+      codequality: gl-perf-codequality.json
+    paths:
+      - perf-comment.md
+      - perf-result.json
