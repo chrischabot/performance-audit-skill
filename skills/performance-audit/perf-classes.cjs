@@ -4,11 +4,11 @@
  * The performance-class blocks of this skill, read directly from the class files at each run so every workflow
  * applies one canonical text: unit review, diff review, hot-path pass, deep six-phase audit, and apply mode.
  *
- * Mirrors Cloudflare's attack-classes.cjs architecture:
+ * Packet selection:
  * - ORDINARY classes (PERFORMANCE-CLASSES.md: Parts 2, 3, 14) are included in every packet.
  * - COMPANION_FILES (Parts 4–13) are scored deterministically from code words and file paths (`Signals:` and
  *   `Path signals:`), selecting the top files, top sections, and matching `More` blocks within COMPANION_LIMITS.
- * - CATALOGUE_PARTS maps all 14 parts to their files, impact tiers, and expected entry counts (164 total).
+ * - CATALOGUE_PARTS maps Parts 1–14 to their files, impact tiers, and expected check counts.
  * - prompt-parts.md supplies shared rules, scales, and JSON templates via `withParts()`.
  */
 
@@ -16,7 +16,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 
-// Canonical 14-part catalogue metadata (ordered by Part 1..14, with Amdahl impact tier).
+// Check-file metadata (Parts 1..14, with Amdahl impact tier).
 const CATALOGUE_PARTS = Object.freeze({
   1:  { name: "Measurement and Method",                    file: "MEASUREMENT-AND-METHOD.md",       entries: 13, tier: "tier-1-order-of-magnitude", tierRank: 1 },
   2:  { name: "Algorithmic Complexity",                    file: "PERFORMANCE-CLASSES.md",          entries: 14, tier: "tier-1-order-of-magnitude", tierRank: 1 },

@@ -1,68 +1,91 @@
 # performance-audit-skill
 
-A coding-agent skill for **performance and efficiency auditing and measured optimisation**, built on the modular architecture of [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill) and powered by the **14-part, 164-entry Performance and Efficiency Audit Catalogue**.
+A coding-agent skill that finds performance and efficiency bottlenecks across a codebase, reviews pull requests for regressions, and applies verified fixes one measured batch at a time.
 
-It scans a whole codebase by category and domain, reviews pull requests and branches for performance regressions against an audit baseline, and — when asked — plans, benchmarks, applies, verifies, and protects optimisations one isolated batch at a time.
+## Why
 
-## Two governing principles
+Asking an agent to "make this codebase faster" usually fails in predictable ways:
 
-1. **Reading code produces candidates; only measurement produces findings.** Part 1 (Measurement and Method) comes before any optimisation. Read-only scans produce source-grounded, skeptic-verified candidates; Apply mode measures a reproducible baseline before editing and re-measures after editing, reverting anything that fails tests or falls inside measurement noise.
-2. **Order work by expected leverage (Amdahl's law).**
-   - **Tier 1 (Orders of magnitude):** simplification and doing less (Part 14), algorithmic complexity (Part 2), data structure selection (Part 3), and distributed coordination avoidance (Part 11).
-   - **Tier 2 (Multiples):** database and storage (Part 10), network and protocol (Part 8), caching (Part 9), and I/O and the kernel boundary (Part 7).
-   - **Tier 3 (Large percentages):** memory and allocation (Part 4), concurrency and locking (Part 6), runtime- and language-specific concerns including LLM/agent calls (Part 12), and start-up, build, and footprint (Part 13).
-   - **Tier 4 (Small percentages, hot-proven only):** CPU and hardware sympathy (Part 5) — excluded from Apply mode by default unless profiling proves the loop is hot.
+- It micro-optimises cold code while missing an N+1 query, an O(n²) loop, or a lock held across I/O.
+- It reads one file at a time, missing duplicate parsing across layers, missing cache invalidation in another module, or an outer loop calling an expensive helper.
+- It bundles ten speculative edits into one diff without a baseline, making it impossible to know what helped, what regressed tail latency, or what quietly traded away correctness.
+- It leaves nothing behind to stop the same regression from returning in the next pull request.
 
-Every finding records all five catalogue fields:
-- **Where:** `file`, `line`, and enclosing `function`
-- **What:** exact `catalogue_id` (`1.1`–`14.8`), `category`, and `impact_tier`
-- **Evidence:** hot call `path` and measurement or input-size/call-frequency reasoning
-- **Expected gain:** estimated win AND the exact benchmark, profile, `EXPLAIN`, or size check that confirms it
-- **Risk:** what could break and what complexity the fix adds
+This skill replaces ad-hoc guesses with a repeatable workflow built around two rules:
 
-## Catalogue structure (14 parts, 164 entries)
+1. **Reading code produces candidates; measurement produces findings.** Static review surfaces ranked, source-grounded leads. Before any code changes land, you establish a reproducible baseline and verify each fix against it — reverting anything that fails tests or falls inside measurement noise.
+2. **Work in order of leverage (Amdahl's law).** Fix architecture, unnecessary work, algorithms, and data structures first (orders of magnitude), then database, network, caching, and I/O (multiples), then memory, concurrency, runtime/LLM usage, and startup footprint (large percentages). Hardware-level CPU tuning stays off by default until higher-leverage issues are gone and profiling proves a loop is hot.
 
-Just like Cloudflare's `security-audit-skill`, rules are organised into universal core classes (always included in every review packet) plus **10 signal-selected domain companion files** that `perf-classes.cjs` dynamically injects per unit or diff based on code tokens and file paths (within a tight byte budget), alongside matching `FRAMEWORK-DEFAULTS.md` entries:
+## What it does
 
-| Part | File | Entries | How it loads |
-|------|------|---------|--------------|
-| Part 1: Measurement and Method | [`MEASUREMENT-AND-METHOD.md`](skills/performance-audit/MEASUREMENT-AND-METHOD.md) | `1.1`–`1.13` (13) | Governing baseline, profiling, and Apply-mode playbook |
-| Part 2: Algorithmic Complexity | [`PERFORMANCE-CLASSES.md`](skills/performance-audit/PERFORMANCE-CLASSES.md) | `2.1`–`2.14` (14) | Universal core (`ORDINARY`) + signal-gated `More to check` |
-| Part 3: Data Structure Selection | [`PERFORMANCE-CLASSES.md`](skills/performance-audit/PERFORMANCE-CLASSES.md) | `3.1`–`3.12` (12) | Universal core (`ORDINARY`) + signal-gated `More to check` |
-| Part 4: Memory and Allocation | [`MEMORY-AND-ALLOCATION.md`](skills/performance-audit/MEMORY-AND-ALLOCATION.md) | `4.1`–`4.15` (15) | Auto-selected companion (`perf-classes.cjs`) |
-| Part 5: CPU and Hardware Sympathy | [`CPU-AND-HARDWARE.md`](skills/performance-audit/CPU-AND-HARDWARE.md) | `5.1`–`5.9` (9) | Auto-selected companion (hot-proven CPU / release config) |
-| Part 6: Concurrency and Locking | [`CONCURRENCY-AND-LOCKING.md`](skills/performance-audit/CONCURRENCY-AND-LOCKING.md) | `6.1`–`6.15` (15) | Auto-selected companion |
-| Part 7: I/O and the Kernel Boundary | [`IO-AND-KERNEL.md`](skills/performance-audit/IO-AND-KERNEL.md) | `7.1`–`7.13` (13) | Auto-selected companion |
-| Part 8: Network and Protocol | [`NETWORK-AND-PROTOCOL.md`](skills/performance-audit/NETWORK-AND-PROTOCOL.md) | `8.1`–`8.14` (14) | Auto-selected companion |
-| Part 9: Caching | [`CACHING.md`](skills/performance-audit/CACHING.md) | `9.1`–`9.11` (11) | Auto-selected companion |
-| Part 10: Database and Storage | [`DATABASE-AND-STORAGE.md`](skills/performance-audit/DATABASE-AND-STORAGE.md) | `10.1`–`10.17` (17) | Auto-selected companion |
-| Part 11: Distributed Systems and Data Flow | [`DISTRIBUTED-SYSTEMS.md`](skills/performance-audit/DISTRIBUTED-SYSTEMS.md) | `11.1`–`11.12` (12) | Auto-selected companion |
-| Part 12: Runtime- and Language-Specific | [`RUNTIME-AND-LANGUAGE.md`](skills/performance-audit/RUNTIME-AND-LANGUAGE.md) | `12.1`–`12.7` (7) | Auto-selected by language/runtime section (V8, Effect/FP, Rust, Workers/DO, Go/JVM/Python, Browser rendering, LLM/agent calls) |
-| Part 13: Start-up, Build and Footprint | [`STARTUP-BUILD-AND-FOOTPRINT.md`](skills/performance-audit/STARTUP-BUILD-AND-FOOTPRINT.md) | `13.1`–`13.4` (4) | Auto-selected companion |
-| Part 14: Simplification and Doing Less | [`PERFORMANCE-CLASSES.md`](skills/performance-audit/PERFORMANCE-CLASSES.md) | `14.1`–`14.8` (8) | Universal core (`ORDINARY`) + signal-gated `More to check` |
+Every finding carries five required facts so you can judge whether it is worth acting on:
 
-## Workflows
+- **Where:** file, line, and enclosing function.
+- **What:** the check ID (`1.1`–`14.8`), category, and expected leverage tier.
+- **Evidence:** the hot call path and either a measurement or concrete reasoning about input size and call frequency.
+- **Expected gain:** an estimate and the exact benchmark, profile, `EXPLAIN`, or size check that confirms it.
+- **Risk:** what could break (correctness, durability, staleness, concurrency, memory) and what complexity the fix adds.
 
-| Mode | Guide | What it does |
-|------|-------|--------------|
-| **Guidance mode** | [`SKILL.md`](skills/performance-audit/SKILL.md) | Targeted performance advice, profiling plans, or single-module bottleneck analysis without writing audit artifacts. |
-| **Performance profile draft** | [`PERFORMANCE-PROFILE.md`](skills/performance-audit/PERFORMANCE-PROFILE.md) | Drafts `PERFORMANCE-PROFILE.md` (Part 1.1: workloads, input scales, SLOs/budgets, hot paths, benchmark commands). |
-| **Diff review mode** | [`DIFF-REVIEW.md`](skills/performance-audit/DIFF-REVIEW.md) | Reviews one PR, branch, or uncommitted diff (`introduced` / `reopened` / `amplified`) with optional second check and CI gate (Markdown, SARIF, Code Quality, annotations). |
-| **Full audit (Unit review)** | [`UNIT-REVIEW.md`](skills/performance-audit/UNIT-REVIEW.md) | Read-only parallel unit scan -> merge + `baseline.json` -> independent second-check skeptic -> cross-unit, hot-path flow, entry-point/query-surface, history lens, variant search, and compounding chain passes -> `FINAL-REPORT.md` & `final.json`. |
-| **Deep 14-lane six-phase audit** | [`RECONNAISSANCE.md`](skills/performance-audit/RECONNAISSANCE.md), [`HUNTING.md`](skills/performance-audit/HUNTING.md), [`VALIDATION-AND-REPORTING.md`](skills/performance-audit/VALIDATION-AND-REPORTING.md) | Assigns Parts 1–14 as deterministic lanes in `coverage-ledger.json` with coverage critics, local benchmark validation, and schema-validated `findings.json`. |
-| **Apply mode (Scan & Apply)** | [`APPLY-OPTIMIZATIONS.md`](skills/performance-audit/APPLY-OPTIMIZATIONS.md) | Plans Amdahl-ranked, file-isolated optimisation batches (`apply/plan-apply.cjs`), enforces Part 1 baselines, applies minimal fixes one batch at a time, verifies tests + differential benchmarks, reverts non-wins, adds Part 1.13 regression guards, and validates `apply-log.json` + `APPLY-REPORT.md` (`apply/record-apply.cjs`). |
+### Operating modes
+
+| Mode | When to use it | What it produces |
+|------|----------------|------------------|
+| **Guidance** | Specific questions, profiling plans, or single-module reviews | Direct diagnosis and recommendations; writes no audit files. |
+| **Performance profile** | Defining workloads, production scales, SLOs, hot paths, and benchmark commands | A draft `PERFORMANCE-PROFILE.md` for owners to review. |
+| **Diff review** | Reviewing a PR, branch, or uncommitted diff (locally or in CI) | Pass/fail gate, Markdown PR comment, SARIF, GitLab Code Quality, and optional second check. |
+| **Full codebase scan** | Auditing a repository or subsystem end to end (read-only) | `FINAL-REPORT.md`, `final.json`, `baseline.json`, and SARIF. |
+| **Deep lane audit** | Exhaustive domain-by-domain coverage with a deterministic ledger and local benchmark checks | `coverage-ledger.json`, schema-validated `findings.json`, `REPORT.md`, `FINDINGS-DETAIL.md`, `NEEDS-VALIDATION.md`. |
+| **Apply mode** | Implementing fixes from a completed scan | Amdahl-ranked, file-isolated batches -> Part 1 baseline -> minimal fix -> tests + differential benchmarks -> automatic revert of non-wins -> regression guards -> `APPLY-REPORT.md`. |
+
+### What it checks
+
+Core checks (algorithms, data structures, and removing unnecessary work) run on every unit and diff. Specialised check files and framework/runtime defaults load automatically based on the actual code and file paths in each unit, so a Rust async worker gets Rust and locking checks while a Prisma API gets database and caching checks — keeping prompts focused and cheap.
+
+| Area | Check file | Covers |
+|------|------------|--------|
+| Measurement & baselines | [`MEASUREMENT-AND-METHOD.md`](skills/performance-audit/MEASUREMENT-AND-METHOD.md) | Workloads & SLOs, reproducible benchmarks, CPU/off-CPU/heap/syscall/lock profiling, hardware counters, tail latency & coordinated omission, tracing, Amdahl ranking, queueing, regression guards |
+| Algorithms, data structures & doing less | [`PERFORMANCE-CLASSES.md`](skills/performance-audit/PERFORMANCE-CLASSES.md) | Loop complexity, accidental O(n²), linear scans, loop-invariant work, sorting misuse, recursion/DP, pass fusion, early exit, adversarial inputs, incremental updates, lookup tables, string matching, container choice, unbounded queues, hash tables, compact layouts, dead work, redundant layers, duplicate request work, deferrable work, early filtering, exception cost, observability overhead |
+| Memory & allocation | [`MEMORY-AND-ALLOCATION.md`](skills/performance-audit/MEMORY-AND-ALLOCATION.md) | Hot-path allocations, pooling/arenas, defensive copies, zero-copy views, leaks, accidental retention, object layout, GC pressure, string encoding, streaming vs buffering, lazy vs eager, allocators, mmap, copy-on-write, peak memory |
+| CPU & hardware sympathy | [`CPU-AND-HARDWARE.md`](skills/performance-audit/CPU-AND-HARDWARE.md) | Cache locality, false sharing, branch prediction, SIMD/vectorisation, dynamic dispatch/inlining, bounds checks & division/modulo, hot/cold separation, release compiler flags (LTO/PGO), NUMA/affinity |
+| Concurrency & locking | [`CONCURRENCY-AND-LOCKING.md`](skills/performance-audit/CONCURRENCY-AND-LOCKING.md) | Lock contention & critical sections, sharding/rwlocks, atomics, shared-nothing, thread counts & context switches, event-loop blocking, sequential awaits, unbounded fan-out, parallelisation, task granularity, thundering herds, busy-waiting, contended counters, convoys/priority inversion, timers |
+| I/O & kernel boundary | [`IO-AND-KERNEL.md`](skills/performance-audit/IO-AND-KERNEL.md) | Syscall frequency, buffering/flushing, vectored/batched I/O, `sendfile`/`splice`, epoll/kqueue/io_uring, `fsync` policy, filesystem patterns, sync I/O on request paths, page faults, clock/random/env calls, logging cost, shelling out, DNS resolution |
+| Network & protocol | [`NETWORK-AND-PROTOCOL.md`](skills/performance-audit/NETWORK-AND-PROTOCOL.md) | Chatty round trips, connection pooling, Nagle/small packets, payload size & compression, serialisation cost, streaming/wire backpressure, request coalescing, timeouts/retries/backoff, hedging, HTTP caching/ETags, TLS resumption, head-of-line blocking, push vs poll, geographic placement |
+| Caching | [`CACHING.md`](skills/performance-audit/CACHING.md) | Missing caches/memoisation, stampede prevention, size bounds & eviction, invalidation/staleness, negative caching, synchronised expiry/hot keys, key design/hit ratio, cache tiers, warm-up, negative-ROI caches, write strategies |
+| Database & storage | [`DATABASE-AND-STORAGE.md`](skills/performance-audit/DATABASE-AND-STORAGE.md) | N+1 queries, index design, query plans (`EXPLAIN`), over-fetching & keyset pagination, write batching/prepared statements, transaction scope/isolation, pool sizing, data model & storage engine fit, OLTP vs OLAP, materialised views, partitioning/skew, read replicas, stored encoding, bloat/lifecycle, pushing work to DB, `COUNT(*)` |
+| Distributed systems & data flow | [`DISTRIBUTED-SYSTEMS.md`](skills/performance-audit/DISTRIBUTED-SYSTEMS.md) | Backpressure & bounded queues, load shedding, batching vs latency, idempotency/dedup cost, consistency level, coordination avoidance, fan-out on write vs read, queue consumption, CDC/outbox vs dual writes, service granularity, circuit breakers/bulkheads, scaling behaviour |
+| Language, runtime & LLM calls | [`RUNTIME-AND-LANGUAGE.md`](skills/performance-audit/RUNTIME-AND-LANGUAGE.md) | JS/TS on V8, effect/FP abstractions, Rust, edge/serverless (Workers & Durable Objects), Go/JVM/Python runtimes, browser rendering & layout thrash, LLM prompt-cache stability, context pruning & parallel tool calls |
+| Start-up, build & footprint | [`STARTUP-BUILD-AND-FOOTPRINT.md`](skills/performance-audit/STARTUP-BUILD-AND-FOOTPRINT.md) | Cold-start work, binary/bundle size, per-call re-initialisation of regexes/validators/clients, dependency weight |
+| Framework defaults | [`FRAMEWORK-DEFAULTS.md`](skills/performance-audit/FRAMEWORK-DEFAULTS.md) | Performance-sensitive defaults for Cargo, Cloudflare Workers, Next.js, Vite, Node/TypeScript, Prisma, Django, Express/Fastify, nginx, Envoy, and Docker |
+
+## How it works
+
+### Scanning a codebase
+
+1. **Plan (`advise.cjs` + `unit-review/plan-units.cjs`).** Inspects the repository read-only, detects existing tests/benchmarks/profilers and domain signals, estimates agent count and runtime, and splits source files into ~12-file units. Each packet receives the universal checks plus only the companion domains, framework defaults, and optional `.performance-audit/context.md` topics relevant to its files.
+2. **Parallel unit review & merge (`unit-review/merge-units.cjs`).** Read-only reviewers inspect each unit in two passes (hot work that is present; absent bounds, batching, caches, or removable work). The merger deduplicates findings, checks locations, and writes `findings.json`, `report.md`, `baseline.json`, and SARIF.
+3. **Independent verification (`unit-review/verify.md`).** A fresh read-only skeptic checks every finding for real reachability, input bounds, existing mitigations, and Amdahl significance — classifying each as `confirmed`, `multiplier`, `refuted`, `negligible`, or `unclear`.
+4. **Cross-unit passes (`unit-review/cross-unit.cjs`).** Resolves leads and open scale conditions across files, traces end-to-end hot flows, compares peer entry points/queries for missing limits or timeouts, checks past performance-fix git commits for missed siblings, runs variant search on confirmed bottlenecks, and spots compounding multiplier chains.
+5. **Final report (`unit-review/final-report.cjs`).** Combines every pass (or repeated runs via `--also`) into one ranked `FINAL-REPORT.md` and `final.json`, keeping confirmed bottlenecks, multipliers, owner questions, and refuted/negligible items separate.
+
+The saved `baseline.json` feeds both **diff review** (PRs only report regressions introduced, reopened, or amplified by the change) and **incremental audits** (`--baseline --stale-only` re-reviews only units whose files changed).
+
+### Applying fixes safely
+
+Apply mode runs **only when you explicitly ask for edits**:
+
+1. `apply/plan-apply.cjs` filters `final.json` (or `findings.json`) to confirmed, actionable findings, ranks them strictly by leverage tier then severity, excludes hardware micro-optimisations unless `--include-tier4` is passed, and isolates unrelated files into separate batches.
+2. For each batch sequentially, the agent captures a reproducible baseline, implements the smallest clean fix, runs tests/type-checks/lint, re-measures with the exact same benchmark or profiler, **keeps** only proven wins (reverting anything that fails tests or shows no real improvement), and adds a regression guard.
+3. `apply/record-apply.cjs` validates every batch result — rejecting any `kept` entry missing green correctness checks or before/after numbers — and writes `apply-log.json` and `APPLY-REPORT.md`.
 
 ## Install
 
-Requires **Node.js 18+** and **git**. All scripts use Node built-ins only — zero `npm install` dependencies.
-
-Clone the repository:
+Requires **Node.js 18+** and **git**. All scripts use Node built-ins only — no `npm install` step.
 
 ```bash
 git clone https://github.com/chrischabot/performance-audit-skill.git ~/Projects/performance-audit-skill
 ```
 
-Copy `skills/performance-audit` into your coding agent's skills directory (copy with links resolved so a live edit never mixes versions mid-audit):
+Copy `skills/performance-audit` into your coding agent's skills directory (with links resolved so edits never mix versions mid-run):
 
 | Harness | Skills directory |
 |---------|------------------|
@@ -80,15 +103,15 @@ rm -rf "${SKILLS:?}/performance-audit" && cp -rL ~/Projects/performance-audit-sk
 ls "$SKILLS/performance-audit/SKILL.md"
 ```
 
-Or install via the Skills CLI:
+Or with the Skills CLI:
 
 ```bash
 npx skills add https://github.com/chrischabot/performance-audit-skill --skill performance-audit
 ```
 
-## Usage examples
+## Usage
 
-Ask your coding agent:
+Ask your coding agent directly:
 
 ```text
 performance audit this codebase
@@ -103,43 +126,40 @@ write a PERFORMANCE-PROFILE.md file for this repository
 ```
 
 ```text
-scan this codebase for performance bottlenecks and apply the top confirmed Tier 1 and Tier 2 wins with before/after benchmarks and regression guards
+scan this codebase for performance bottlenecks and apply the confirmed Tier 1 and Tier 2 wins with before/after benchmarks and regression guards
 ```
 
-## Running the skill scripts directly
+### Running the scripts directly
 
 ```bash
 SKILL=~/Projects/performance-audit-skill/skills/performance-audit
 OUT=~/perf-audits/my-project
 
-# 1. Advise: inspect repo, Part 1 tooling, domain signals, and estimate cost
+# 1. Inspect repo, Part 1 tooling, domain signals, and estimate cost
 node "$SKILL/advise.cjs" --repo .
 
-# 2. Plan unit packets
+# 2. Plan read-only unit packets
 node "$SKILL/unit-review/plan-units.cjs" --repo . --out "$OUT/plan"
 
-# 3. Run read-only reviewers (via subagents or delegate/run-agents.cjs), then merge + second check
+# 3. Run reviewers (subagents or delegate/run-agents.cjs), merge, and verify
 node "$SKILL/unit-review/merge-units.cjs" --plan "$OUT/plan/plan.json" --results "$OUT/results" --out "$OUT/report" --repo . --sarif "$OUT/report/audit.sarif"
 
-# 4. Cross-unit passes + Final report
+# 4. Build final ranked report
 node "$SKILL/unit-review/final-report.cjs" --out "$OUT" --repo .
 
-# 5. Apply mode: plan Amdahl-ranked batches, execute sequentially with Part 1 baselines, validate report
+# 5. Plan and validate measured optimisation batches (when applying fixes)
 node "$SKILL/apply/plan-apply.cjs" --findings "$OUT/final.json" --repo . --out "$OUT/apply"
 node "$SKILL/apply/record-apply.cjs" --plan "$OUT/apply/apply-plan.json" --results "$OUT/apply/results" --out "$OUT/apply" --repo .
 ```
 
-## Testing
+### Testing
 
-All scripts and catalogue invariants are covered by zero-dependency tests:
+Run the zero-dependency test suite:
 
 ```bash
 ./scripts/test
 ```
 
-## Attribution and license
+## License
 
-- Skill harness, signal-driven companion class architecture, unit-review planner/merge/cross-unit/final-report pipeline, diff-review gate, safe file/git helpers, and multi-harness delegation adapted from [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill) under the MIT License (Copyright © 2025–2026 Cloudflare, Inc.).
-- Performance & Efficiency Audit Catalogue integration, 14-part / 164-entry signal-classified rule files, `PERFORMANCE-PROFILE.md`, hot-path/query-surface/multiplier passes, framework performance defaults, and measured Apply mode pipeline by Chris Chabot (Copyright © 2026 Chris Chabot).
-
-Licensed under the [MIT License](LICENSE).
+MIT — see [LICENSE](LICENSE).

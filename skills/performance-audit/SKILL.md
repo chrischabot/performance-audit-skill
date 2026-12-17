@@ -1,6 +1,6 @@
 ---
 name: performance-audit
-description: Performance and efficiency auditing and measured optimisation for codebases, APIs, services, CLI tools, libraries, frontends, workers, and agent systems. Use for performance questions, focused bottleneck reviews, profiling plans, diff/PR performance reviews, full codebase performance audits across the 14-part catalogue, or scan-and-apply optimisation campaigns with before/after benchmark verification and regression guards. Run a full audit or modify source code only when explicitly requested.
+description: Performance and efficiency auditing and measured optimisation for codebases, APIs, services, CLI tools, libraries, frontends, workers, and agent systems. Use for performance questions, focused bottleneck reviews, profiling plans, diff/PR performance reviews, full codebase performance audits, or scan-and-apply optimisation campaigns with before/after benchmark verification and regression guards. Run a full audit or modify source code only when explicitly requested.
 ---
 
 # Performance Audit
@@ -25,7 +25,7 @@ Pick the workflow from what the user asks and what the codebase is. For a full a
 | Guidance mode (this file) | specific question, function, or trace | targeted diagnosis, profiling plan, or focused fix | repo-wide issues | 1 agent |
 | Profile draft ([PERFORMANCE-PROFILE.md](PERFORMANCE-PROFILE.md)) | whole repo, read-only | drafts `PERFORMANCE-PROFILE.md` (workloads, SLOs, hot paths, benchmarks — Part 1.1) | production traffic numbers not in repo | 1 agent |
 | Diff review ([DIFF-REVIEW.md](DIFF-REVIEW.md)) | one PR, branch, or uncommitted diff | regressions introduced, reopened, or amplified by the change | pre-existing bottlenecks | 1 agent, minutes |
-| Full audit: Unit review ([UNIT-REVIEW.md](UNIT-REVIEW.md)) | ~12 files per unit; each packet carries [PERFORMANCE-CLASSES.md](PERFORMANCE-CLASSES.md) (Parts 2, 3, 14) + auto-selected companion domains (Parts 4–13) + framework defaults | bottlenecks inside each module/unit, ranked by catalogue impact tier & severity | cross-unit request-flow waste or runtime-only scale facts | 1 agent per unit |
+| Full audit: Unit review ([UNIT-REVIEW.md](UNIT-REVIEW.md)) | ~12 files per unit; each packet carries [PERFORMANCE-CLASSES.md](PERFORMANCE-CLASSES.md) (Parts 2, 3, 14) + auto-selected companion domains (Parts 4–13) + framework defaults | bottlenecks inside each module/unit, ranked by leverage tier & severity | cross-unit request-flow waste or runtime-only scale facts | 1 agent per unit |
 | + second unit pass | top third of units (`advise.cjs --second-pass`) or all units | bottlenecks missed on a single pass | nothing new in kind | 1/3 or 1x unit pass |
 | + second check | every finding of each pass | false positives, cold-path/tiny-input noise, overstated severity, and multipliers | new bottlenecks | 1 agent per 10 findings |
 | + cross-unit pass (round 1 & 2) | leads, `open` scale conditions, medium/low-confidence findings, stated SLO/budget invariants | resolves caller scale & cross-module calls, groups shared root causes | unflagged flows | 1 agent per 40 items |
@@ -49,7 +49,7 @@ Decide in this order:
 
 This skill is **guidance and read-only by default**. Loading it does not authorise a full multi-agent audit, creating an output directory, or modifying target source code.
 
-- **Guidance mode:** Read only the relevant catalogue files (Parts 1–14) and inspect the specific files in question. No audit directory or artifacts.
+- **Guidance mode:** Read only the relevant check files (Parts 1–14) and inspect the specific files in question. No audit directory or artifacts.
 - **Full audit mode (Unit review — default full scan):** Strictly read-only on the repository. Produces `FINAL-REPORT.md`, `final.json`, `findings.json`, `baseline.json`, and SARIF outside the repository.
 - **Diff review mode:** Strictly read-only single pass over a diff/branch/PR with optional second check and CI gate (`diff-review/gate.cjs`).
 - **Deep six-phase audit:** Assigns Parts 1–14 as deterministic coverage lanes, runs critics and independent verifiers, and executes bounded local benchmarks/profilers only inside an isolated environment.
@@ -57,9 +57,9 @@ This skill is **guidance and read-only by default**. Loading it does not authori
 
 If a request is ambiguous between read-only scan and scan-and-apply, ask one concise question before editing any source file.
 
-## Catalogue map (all 14 parts, 164 entries)
+## Check files map
 
-| Part | File | Entries | Inclusion mechanism |
+| Area | File | Checks | How it loads |
 |------|------|---------|---------------------|
 | Part 1: Measurement and Method | [MEASUREMENT-AND-METHOD.md](MEASUREMENT-AND-METHOD.md) | `1.1`–`1.13` (13) | Governing method for baselines, profiling, verification, and Apply mode |
 | Part 2: Algorithmic Complexity | [PERFORMANCE-CLASSES.md](PERFORMANCE-CLASSES.md) | `2.1`–`2.14` (14) | Universal core (`ORDINARY`) + signal-gated `More to check` (`2.12`, `2.13`) |
@@ -78,7 +78,7 @@ If a request is ambiguous between read-only scan and scan-and-apply, ask one con
 
 ## Core principles
 
-### Require all five catalogue fields
+### Require all five finding fields
 
 Every candidate and finding must record:
 1. **Where:** `file`, `line`, and `function` (enclosing symbol).

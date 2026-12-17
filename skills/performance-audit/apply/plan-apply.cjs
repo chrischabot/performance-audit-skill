@@ -5,7 +5,7 @@
  * Plans measured performance optimisation batches from verified audit findings (`final.json`,
  * unit-review `findings.json`, or a six-phase `findings.json` array).
  *
- * Enforces the two governing principles of the Performance and Efficiency Audit Catalogue:
+ * Enforces two governing principles:
  * 1. Measurement before and after every batch (attaches Part 1 commands and PERFORMANCE-PROFILE.md).
  * 2. Strict Amdahl leverage ordering:
  *      Tier 1 (Parts 14, 2, 3, 11) -> Tier 2 (Parts 10, 8, 9, 7) -> Tier 3 (Parts 4, 6, 12, 13) -> Tier 4 (Part 5, opt-in only via --include-tier4).

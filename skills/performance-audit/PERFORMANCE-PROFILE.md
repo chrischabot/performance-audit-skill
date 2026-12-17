@@ -1,6 +1,6 @@
 # Performance profile file
 
-A performance profile file is a short statement by the owners of the code (implementing Catalogue Entry `[1.1] Workload definition and performance goals`). It states what the system is for, which workloads dominate production use, how large real inputs are, which SLOs and resource budgets matter, which benchmarks and profilers exist, what kinds of findings the owners want prioritised, and which ones they do not act on.
+A performance profile file is a short statement by the owners of the code (covering check `[1.1] Workload definition and performance goals`). It states what the system is for, which workloads dominate production use, how large real inputs are, which SLOs and resource budgets matter, which benchmarks and profilers exist, what kinds of findings the owners want prioritised, and which ones they do not act on.
 
 Diff review mode reads it on every pull/merge request. A unit review puts it into the packet of each unit. A deep six-phase audit reads it before reconnaissance. Apply mode reads it before planning or applying any optimisation. In every mode it decides three things:
 

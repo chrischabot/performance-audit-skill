@@ -1,6 +1,6 @@
 # Part 1: Measurement and Method
 
-Two principles govern the entire performance audit catalogue:
+Two principles govern every check and optimisation in this skill:
 
 1. **Reading code produces candidates; only measurement produces findings.** Part 1 comes before every optimisation. Every later entry should be confirmed against a profile, trace, or benchmark before it is acted upon — and re-measured afterward to prove the win.
 2. **Order work by expected leverage.** Parts are ordered roughly by the size of the win they tend to yield:
@@ -14,7 +14,7 @@ Two principles govern the entire performance audit catalogue:
 Every candidate or finding recorded by an agent must state five things:
 
 - **Where:** the file, the function or symbol, and the lines involved.
-- **What:** the catalogue entry (`Part.Entry`, e.g. `2.2`, `10.1`) and category it falls under.
+- **What:** the check ID (`Part.Entry`, e.g. `2.2`, `10.1`) and category it falls under.
 - **Evidence:** the measurement, or failing that the concrete reasoning about input size and call frequency that shows it matters.
 - **Expected gain:** an estimate (order of magnitude, multiple, or percentage) and the benchmark or profile that would confirm it.
 - **Risk:** what could break, edge cases affected, and what complexity the fix adds.

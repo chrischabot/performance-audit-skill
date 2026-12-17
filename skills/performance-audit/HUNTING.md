@@ -13,13 +13,13 @@ Run hunting waves roughly in expected leverage order:
 ## Hunter prompt contract
 
 Each hunter receives:
-- Its assigned `coverage_id`, `starting_paths`, `performance_lane`, and the exact catalogue blocks for that lane.
+- Its assigned `coverage_id`, `starting_paths`, `performance_lane`, and the check blocks for that lane.
 - `architecture.md` excerpt for its subsystem and `PERFORMANCE-PROFILE.md` (if present).
 - `DATA_RULE` and `SECRET_RULE` from [prompt-parts.md](prompt-parts.md) (marker `=== AUDIT DATA ===`).
 - Read-only access to the target checkout (plus a dedicated `<output-dir>/agents/<agent-id>/scratch/` directory ONLY if local offline benchmarking/profiling is explicitly enabled and safe).
 
 Each hunter returns structured JSON containing:
-- `coverage_id`, `reviewed_paths`, `status` (`covered` | `candidate` | `blocked`), `local_checks` (if any benchmark/profile ran), `unresolved` (exact missing scale/schema/runtime facts), and `candidates` — each candidate recording all five required catalogue fields:
+- `coverage_id`, `reviewed_paths`, `status` (`covered` | `candidate` | `blocked`), `local_checks` (if any benchmark/profile ran), `unresolved` (exact missing scale/schema/runtime facts), and `candidates` — each candidate recording all five required fields:
   - **Where:** `file`, `line`, `function`
   - **What:** `catalogue_id` (`Part.Entry`), `category`, `impact_tier`, `title`
   - **Evidence:** `path`, `evidence` (measurement or input-scale + call-frequency reasoning)

@@ -1,6 +1,6 @@
 # Apply one measured performance optimisation batch
 
-You are applying ONE isolated performance optimisation batch to this repository. Follow the two governing principles of the Performance and Efficiency Audit Catalogue:
+You are applying ONE isolated performance optimisation batch to this repository. Follow these two governing principles:
 
 1. **Reading code produces candidates; only measurement produces findings.** Measure a reproducible baseline BEFORE editing source code, then re-measure AFTER editing with the exact same benchmark, profiler, query plan, or size check.
 2. **Preserve correctness, safety, and simplicity.** Never keep a change that breaks tests, weakens durability/security/consistency silently, or fails to produce a clear win above measurement noise (unless it closes a verified structural hazard such as an unbounded memory leak, missing timeout, or ReDoS proved by a regression test).

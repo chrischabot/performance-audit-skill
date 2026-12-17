@@ -8,8 +8,8 @@
 - {{READ_ONLY}}
 - Report a bottleneck only when its cause is in a file of your unit. When you see a bottleneck whose cause is in a file outside your unit (or a helper that makes your unit slow), put it in `leads`.
 - An empty result on sound code is a correct result. Do not report style preferences, speculative micro-optimisations on cold paths, or premature caching.
-- Remember the two governing principles of the catalogue: reading code produces candidates (only measurement confirms gains), and leverage runs from orders of magnitude (Parts 14, 2, 3, 11) -> multiples (Parts 10, 8, 9, 7) -> large percentages (Parts 4, 6, 12, 13) -> small hot-proven percentages (Part 5).
-- Every finding MUST provide all five catalogue fields: Where (`file`, `line`, `function`), What (`catalogue_id`, `category`, `impact_tier`), Evidence (`path`, `evidence`), Expected gain (`expected_gain` with the benchmark/profile that confirms it), and Risk (`risk`).
+- Remember the two governing principles: reading code produces candidates (only measurement confirms gains), and leverage runs from orders of magnitude (Parts 14, 2, 3, 11) -> multiples (Parts 10, 8, 9, 7) -> large percentages (Parts 4, 6, 12, 13) -> small hot-proven percentages (Part 5).
+- Every finding MUST provide all five required fields: Where (`file`, `line`, `function`), What (`catalogue_id`, `category`, `impact_tier`), Evidence (`path`, `evidence`), Expected gain (`expected_gain` with the benchmark/profile that confirms it), and Risk (`risk`).
 
 {{NO_PROFILE}}
 

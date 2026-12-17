@@ -82,7 +82,7 @@ The code is a test, fixture, benchmark harness itself, example, or one-off scrip
 
 ## IMPACT_TIERS
 
-Use the catalogue's leverage ordering to calibrate expected gain and priority:
+Use this leverage ordering to calibrate expected gain and priority:
 
 - `tier-1-order-of-magnitude`: Architecture, doing less (Part 14), algorithmic complexity (Part 2), data structure selection (Part 3), or distributed coordination avoidance (Part 11) on non-trivial inputs.
 - `tier-2-multiple`: Database & storage queries/indexes/batching (Part 10), network round trips & serialisation (Part 8), caching (Part 9), or I/O & kernel boundary (Part 7).
@@ -121,7 +121,7 @@ Reply with one JSON object and no other text.
   "title": "short and specific bottleneck summary",
   "severity": "{{SEVERITIES}}",
   "confidence": "{{CONFIDENCES}}",
-  "catalogue_id": "Part.Entry from the catalogue, e.g. 2.2, 6.6, 10.1, 12.7",
+  "catalogue_id": "Part.Entry check ID, e.g. 2.2, 6.6, 10.1, 12.7",
   "category": "kebab-case class, e.g. accidentally-quadratic, n-plus-one-query, event-loop-blocking",
   "impact_tier": "tier-1-order-of-magnitude | tier-2-multiple | tier-3-large-percent | tier-4-hot-proven-micro",
   "file": "path of the file where the bottleneck occurs",

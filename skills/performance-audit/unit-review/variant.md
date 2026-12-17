@@ -16,7 +16,7 @@ When `Your bottleneck` holds history items (`H-...`), each item is a past perfor
 
 ## Method
 
-1. **State the root cause in one file-independent sentence** (the slow pattern, catalogue ID, and condition under which it matters). Read the seed code to verify it is still real (or, for `H-`, understand the exact fix).
+1. **State the root cause in one file-independent sentence** (the slow pattern, check ID, and condition under which it matters). Read the seed code to verify it is still real (or, for `H-`, understand the exact fix).
 2. **Search for the same shape across the repository:** search for the same helper, ORM call, loop pattern, regex/client constructor, missing bound/index/timeout, or sibling handlers/components/jobs.
 3. **Verify each hit:** keep a hit ONLY when it is reachable on a non-trivial path and not already mitigated. Record mitigated hits in `notes` with their `file:line`.
 

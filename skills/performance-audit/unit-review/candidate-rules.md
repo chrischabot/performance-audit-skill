@@ -2,7 +2,7 @@
 
 Every reviewer and every pass of this audit keeps and drops candidates by these rules.
 
-Keep a candidate only if you can state ALL FIVE catalogue fields:
+Keep a candidate only if you can state ALL FIVE required fields:
 1. **Where:** exact `file`, `line`, and `function`.
 2. **What:** exact `catalogue_id` (`Part.Entry`, e.g. `2.2`, `10.1`) and `category`.
 3. **Evidence:** the call path (`file:line` steps) AND why input size, call frequency, or unbounded growth makes it matter (or a concrete measurement).

@@ -38,7 +38,7 @@ Give each `confirmed` record in `findings.json` to a fresh read-only verifier to
 Derive three Markdown artifacts strictly from the verified `findings.json` and `coverage-ledger.json` (never letting prose and JSON disagree):
 
 1. **`REPORT.md`**: Executive summary, workload & measurement status, coverage across Parts 1–14, ranked table of `confirmed` findings grouped by `impact_tier` and `severity`, count of `needs_validation` and `rejected` records, and recommended next step (Apply mode batch order).
-2. **`FINDINGS-DETAIL.md`**: Full five-field catalogue record (`Where`, `What`, `Evidence`, `Expected gain`, `Risk`) plus `Fix`, measurement data, and verification notes for each `confirmed` finding.
+2. **`FINDINGS-DETAIL.md`**: Full five-field record (`Where`, `What`, `Evidence`, `Expected gain`, `Risk`) plus `Fix`, measurement data, and verification notes for each `confirmed` finding.
 3. **`NEEDS-VALIDATION.md`**: Each `needs_validation` candidate with its exact `missing_fact` and concrete `validation_plan` (benchmark, profiler, or `EXPLAIN` command).
 
 Record `run_status: "completed"` in `run-metadata.json` only after all Phase 6 artifacts exist and both validators pass.

@@ -1,6 +1,6 @@
 # Phase 1: Reconnaissance (Deep 14-Lane Six-Phase Audit)
 
-Use this file only for a **deep six-phase audit** (not for unit review mode or diff review mode). The fourteen parts of the Performance and Efficiency Audit Catalogue are cut so that each can be handed to one agent, or one small group of agents, as a self-contained lane.
+Use this file only for a **deep six-phase audit** (not for unit review mode or diff review mode). The fourteen check domains are structured so each can be handed to one agent, or a small group of agents, as a self-contained lane.
 
 ## Goal
 
@@ -38,7 +38,7 @@ Combine the four reconnaissance outputs into:
 
 1. **`architecture.md`** — concise system overview, dominant workloads & assumed/known scales, runtime stack, major hot paths (`HP1..HPn`), storage/cache/network topology, available benchmark/profiler commands, and selected companion files from Parts 4–13.
 2. **`coverage-ledger.json`** — deterministic coverage units keyed by `(surface, workload_boundary, subsystem, performance_lane)`:
-   - Canonical lanes map directly to the 14 Catalogue Parts:
+   - Canonical lanes map directly to Parts 1–14:
      - `part-01-measurement` (always seeded first)
      - `part-02-algorithms`, `part-03-data-structures`, `part-14-simplification` (universal lanes for every hot subsystem)
      - `part-04-memory` through `part-13-startup` (seeded for every subsystem where reconnaissance detected that domain; unused lanes are explicitly recorded as `not_applicable` with reason rather than silently omitted)
