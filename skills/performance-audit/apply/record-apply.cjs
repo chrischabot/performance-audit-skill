@@ -28,7 +28,7 @@ const vocab = require("../lib/vocabulary.cjs");
 /** @typedef {{ proof: "benchmark"; measurement: Measured; side_effects: Measured[] } | { proof: "hazard-test"; hazard_proof: HazardProof; side_effects: Measured[] }} Proof */
 /** @typedef {{ added: boolean; location: string; description: string }} Guard */
 /** @typedef {{ batch_id: string; finding_ids: string[]; catalogue_ids: string[]; reason: string; risk_check: string }} CommonRecord */
-/** @typedef {CommonRecord & { status: "kept"; files_modified: string[]; patch: string | null; commands: string[]; guard: Guard | null; samples_from: string } & Proof} KeptRecord */
+/** @typedef {CommonRecord & { status: "kept"; files_modified: string[]; other_files: { file: string; why: string }[]; patch: string | null; commands: string[]; guard: Guard | null; samples_from: string } & Proof} KeptRecord */
 /** @typedef {KeptRecord | (CommonRecord & { status: Exclude<Status, "kept"> })} BatchRecord */
 /** @typedef {{ version: number; plan_id: string; plan: string; summary: Record<Status | "planned" | "recorded" | "guards_added" | "gaps", number>; batches: BatchRecord[]; gaps: string[]; warnings: string[] }} ApplyLog */
 
@@ -262,7 +262,14 @@ function validateBatchResult(raw, expected, { planId, planPath, checkFiles, minC
   const outside = filesModified.filter(
     (f) => !expected.files.includes(f) && f !== guard?.location && !TEST_OR_BENCH_FILE.test(f),
   );
-  if (outside.length) errors.push(`files outside the batch, its tests and its guard changed: ${outside.join(", ")}`);
+  // A fix often needs a header, a caller or a new file. The patch holds only what the agent named, so a reason is enough.
+  const reasons = isRecord(raw.other_files) ? raw.other_files : {};
+  const otherFiles = outside.map((file) => ({ file, why: text(reasons[file]) }));
+  const unexplained = otherFiles.filter((o) => !o.why).map((o) => o.file);
+  if (unexplained.length)
+    errors.push(
+      `files outside the batch, its tests and its guard changed: ${unexplained.join(", ")}. If the fix needs them, say why for each in other_files: { "path": "why" }`,
+    );
   if (checkFiles && !recorded)
     errors.push("no patch was recorded: run snapshot.cjs --action patch when you keep a batch");
   if (recorded && !sameSet(recorded.files, filesModified))
@@ -288,6 +295,7 @@ function validateBatchResult(raw, expected, { planId, planPath, checkFiles, minC
       ...common,
       status,
       files_modified: filesModified,
+      other_files: otherFiles,
       patch: recorded?.patch ?? null,
       commands,
       guard,
@@ -344,6 +352,7 @@ function keptDetail(b) {
     lines.push(
       `- **Regression guard:** ${b.guard.added ? `added at ${sanitize.codeSpan(b.guard.location || "the test suite")}` : b.guard.location ? `already at ${sanitize.codeSpan(b.guard.location)}` : "proposed"}: ${esc(b.guard.description)}`,
     );
+  for (const o of b.other_files) lines.push(`- **Also changed:** ${sanitize.codeSpan(o.file)}: ${esc(o.why)}`);
   if (b.patch) lines.push(`- **Undo:** ${sanitize.codeSpan(`git apply -R "${b.patch}"`)}`);
   lines.push(`- **Decision:** ${esc(b.reason)}`, "");
   return lines;

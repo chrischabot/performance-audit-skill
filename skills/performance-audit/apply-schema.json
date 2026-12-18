@@ -42,6 +42,14 @@
         "minLength": 1
       }
     },
+    "other_files": {
+      "type": "object",
+      "description": "Each changed file that is not a target, a test or the guard, with the reason that the fix needs it",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
     "measurement": {
       "$ref": "#/$defs/measurement"
     },

@@ -563,6 +563,23 @@ describe("apply pipeline: plan-apply, snapshot, and record-apply", () => {
         assert.match(res.log.gaps.join("\n"), why, name);
       }
 
+      // A fix can need a file that the finding did not name. It counts when the patch has it and the result says why.
+      fs.writeFileSync(path.join(repo, "shared.js"), "export const v = 1;\n");
+      fs.writeFileSync(path.join(repo, "shared.h.js"), "export const h = 1;\n");
+      const again = ["--plan", planPath, "--batch", "a001", "--repo", repo, "--action", "patch", "--extra"];
+      assert.equal(runCli("snapshot.cjs", [...again, "shared.h.js"]).status, 0);
+      const wider = { ...kept, files_modified: undefined };
+      assert.match(recordAll(wider, reverted).log.gaps.join("\n"), /outside the batch.*shared\.h\.js.*other_files/);
+      const why = "declares the function that shared.js calls";
+      const explained = recordAll({ ...wider, other_files: { "shared.h.js": why } }, reverted);
+      assert.equal(explained.status, 0, explained.stderr);
+      const wide = fs.readFileSync(path.join(applyDir, "APPLY-REPORT.md"), "utf8");
+      assert.match(wide, /\*\*Also changed:\*\* `shared\.h\.js`: declares the function/);
+      git(repo, ["apply", "-R", path.join(applyDir, "patches/a001.patch")]);
+      assert.equal(fs.existsSync(path.join(repo, "shared.h.js")), false, "the patch undoes the other file too");
+      fs.writeFileSync(path.join(repo, "shared.js"), "export const v = 1;\n");
+      assert.equal(runCli("snapshot.cjs", again.slice(0, -1)).status, 0);
+
       // A batch that was restored has no patch, so it cannot be reported as kept.
       const claimed = { ...kept, batch_id: "a002", finding_ids: ["P-2222222222"], catalogue_ids: ["9.3"] };
       assert.match(recordAll(kept, claimed).log.gaps.join("\n"), /a002: no patch was recorded/);
