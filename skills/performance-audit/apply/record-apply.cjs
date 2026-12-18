@@ -2,356 +2,430 @@
 "use strict";
 
 /**
- * Validates per-batch optimisation results against apply-schema.json rules (enforcing Part 1
- * before/after numeric improvement or hazard-test proof, real correctness commands, exact batch/finding
- * IDs, allowed modified files, and disk change verification for every `kept` batch), writes
- * `apply-log.json` and `APPLY-REPORT.md`.
+ * Checks the result of every optimisation batch and writes `apply-log.json` and `APPLY-REPORT.md`.
  *
- * Node built-ins only.
+ * The agent reports raw benchmark samples; this script computes the change and decides whether it is above noise. A
+ * batch counts as kept only with that proof (or a hazard test), a real correctness command, and a recorded patch
+ * whose files are exactly the files that the agent says it changed.
  */
 
-const fs = require("fs");
-const path = require("path");
-const crypto = require("crypto");
-const classes = require("../perf-classes.cjs");
-const gate = require("../diff-review/gate.cjs");
+const fs = require("node:fs");
+const path = require("node:path");
+const { extractObject, isRecord } = require("../lib/agent-reply.cjs");
+const stats = require("../lib/benchmark-stats.cjs");
+const { cliMain, readArgs } = require("../lib/cli.cjs");
+const { messageOf } = require("../lib/errors.cjs");
+const sanitize = require("../lib/sanitize.cjs");
+const vocab = require("../lib/vocabulary.cjs");
+
+/** @typedef {import("../lib/types").Json} Json */
+/** @typedef {import("../lib/types").ApplyPlan} ApplyPlan */
+/** @typedef {import("../lib/types").ApplyBatch} ApplyBatch */
+/** @typedef {typeof STATUSES[number]} Status */
+/** @typedef {{ command: string; metric: string; unit: string; input_scale: string; before: number[]; after: number[]; direction: stats.Direction; deterministic: boolean }} Measurement */
+/** @typedef {Measurement & { result: stats.Comparison }} Measured */
+/** @typedef {{ command: string; before_result: string; after_result: string }} HazardProof */
+/** @typedef {{ proof: "benchmark"; measurement: Measured; side_effects: Measured[] } | { proof: "hazard-test"; hazard_proof: HazardProof; side_effects: Measured[] }} Proof */
+/** @typedef {{ added: boolean; location: string; description: string }} Guard */
+/** @typedef {{ batch_id: string; finding_ids: string[]; catalogue_ids: string[]; reason: string; risk_check: string }} CommonRecord */
+/** @typedef {CommonRecord & { status: "kept"; files_modified: string[]; patch: string | null; commands: string[]; guard: Guard | null } & Proof} KeptRecord */
+/** @typedef {KeptRecord | (CommonRecord & { status: Exclude<Status, "kept"> })} BatchRecord */
+/** @typedef {{ version: number; plan_id: string; plan: string; summary: Record<Status | "planned" | "recorded" | "guards_added" | "gaps", number>; batches: BatchRecord[]; gaps: string[]; warnings: string[] }} ApplyLog */
 
 const EXIT_GAPS = 3;
-const STATUSES = ["kept", "reverted", "deferred", "superseded"];
-const PROOFS = ["benchmark", "hazard-test"];
-const DIRECTIONS = ["lower_is_better", "higher_is_better"];
-const BATCH_ID_RE = /^a\d{3,4}$/;
-const NOOP_CMD_RE = /^\s*(?:true|:|echo\b|printf\b|exit\s+0|\/bin\/true|\/usr\/bin\/true)\b/i;
-const TEST_OR_BENCH_FILE = /(^|\/)(tests?|__tests__|bench|benches|benchmarks?|perf|spec|specs)\/|(\.(test|spec|bench)\.[cm]?[jt]sx?$|_test\.(go|py|rb|rs|c|cc|cpp)$|_bench\.go$|test_[^/]+\.py$|Tests?\.(java|kt|cs|swift)$)/i;
+const STATUSES = /** @type {const} */ (["kept", "reverted", "deferred", "superseded"]);
+/** Commands that succeed without running anything. Leading `env` words and variable assignments are ignored. */
+const NOOP_COMMAND =
+  /^\s*(?:env\s+|\w+=\S*\s+)*(?:true|:|echo\b.*|printf\b.*|exit\s+0|sleep\b.*|\/(?:usr\/)?bin\/true|(?:sh|bash)\s+-c\s+["']?(?:true|:|exit 0)?["']?|(?:node|bun|deno|ruby|perl)\s+(?:-e|--eval|eval)\s+(?:""|''|0|["'];?["'])|python3?\s+-c\s+(?:""|''|["']?pass["']?))\s*$/i;
+/** Metrics that vary from run to run, so one sample of them proves nothing. */
+const NOISY_METRIC =
+  /\b(latency|time|duration|elapsed|p\d{2,3}|throughput|rps|qps|ops|req(?:uest)?s?\/s\w*|cpu|rss)\b|\/s(?:ec)?\b/i;
+const NOISY_UNIT = /^(?:[nmuµ]?s|sec\w*|min\w*|hz|%|.*\/s(?:ec)?)$/i;
+const TEST_OR_BENCH_FILE =
+  /(^|\/)(tests?|__tests__|bench|benches|benchmarks?|perf|spec|specs)\/|(\.(test|spec|bench)\.[cm]?[jt]sx?$|_test\.(go|py|rb|rs|c|cc|cpp)$|_bench\.go$|test_[^/]+\.py$|Tests?\.(java|kt|cs|swift)$)/i;
 
+/** @param {string[]} argv */
 function parseArgs(argv) {
-  const opts = { plan: null, results: null, out: null, repo: null, help: false };
-  const values = { "--plan": "plan", "--results": "results", "--out": "out", "--repo": "repo" };
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === "--help" || arg === "-h") return { ...opts, help: true };
-    if (!values[arg]) throw new Error(`unknown argument ${arg}`);
-    if (i + 1 >= argv.length) throw new Error(`${arg} needs a value`);
-    opts[values[arg]] = argv[++i];
-  }
-  for (const k of ["plan", "results", "out"]) if (!opts[k]) throw new Error(`--${k} is required`);
-  return opts;
+  const args = readArgs(argv, { values: ["--plan", "--results", "--out", "--repo", "--min-change-pct"] });
+  return {
+    plan: path.resolve(args.required("--plan")),
+    results: path.resolve(args.required("--results")),
+    out: path.resolve(args.required("--out")),
+    repo: args.value("--repo"),
+    minChange: args.integer("--min-change-pct", 2, 0) / 100,
+  };
 }
 
-function mdCell(text) {
-  return gate.escapeMd(String(text || "").replace(/\r?\n/g, " ").replace(/\|/g, "\\|").trim());
-}
+/** @param {unknown} value */
+const text = (value) => (typeof value === "string" ? value.trim() : "");
 
-function sameIdSet(a, b) {
-  const sa = new Set(a || []);
-  const sb = new Set(b || []);
-  if (sa.size !== sb.size) return false;
-  for (const x of sa) if (!sb.has(x)) return false;
-  return true;
-}
+/**
+ * @param {unknown} value
+ * @returns {string[]}
+ */
+const texts = (value) => (Array.isArray(value) ? value.map(text).filter(Boolean) : []);
 
-function sha256File(full) {
+/**
+ * @param {readonly string[]} a
+ * @param {readonly string[]} b
+ */
+const sameSet = (a, b) => [...new Set(a)].sort().join("\0") === [...new Set(b)].sort().join("\0");
+
+/**
+ * @param {unknown} raw
+ * @param {string} at
+ * @param {number} minChange
+ * @returns {Measured}
+ */
+function readMeasurement(raw, at, minChange) {
+  if (!isRecord(raw)) throw new Error(`${at} is required: { command, metric, unit, direction, before[], after[] }`);
+  const direction = stats.DIRECTIONS.find((d) => d === raw.direction);
+  if (!direction) throw new Error(`${at}.direction must be one of ${stats.DIRECTIONS.join(", ")}`);
+  const command = text(raw.command);
+  const metric = text(raw.metric);
+  if (!command || NOOP_COMMAND.test(command)) throw new Error(`${at}.command must be the benchmark command that ran`);
+  if (!metric) throw new Error(`${at}.metric is required`);
+  if (raw.deterministic === true && (NOISY_METRIC.test(metric) || NOISY_UNIT.test(text(raw.unit))))
+    throw new Error(`${at}: "${metric}" varies between runs, so it is not deterministic: give at least 5 samples`);
+  /** @param {unknown} list */
+  const numbers = (list) => (Array.isArray(list) ? list.map((v) => (typeof v === "number" ? v : Number.NaN)) : []);
+  const measurement = {
+    command,
+    metric,
+    unit: text(raw.unit),
+    input_scale: text(raw.input_scale),
+    before: numbers(raw.before),
+    after: numbers(raw.after),
+    direction,
+    deterministic: raw.deterministic === true,
+  };
   try {
-    const st = fs.lstatSync(full);
-    if (!st.isFile()) return null;
-    return crypto.createHash("sha256").update(fs.readFileSync(full)).digest("hex");
-  } catch (_) {
-    return null;
+    return { ...measurement, result: stats.compareSamples({ ...measurement, minChange }) };
+  } catch (error) {
+    throw new Error(`${at}: ${messageOf(error)}`);
   }
 }
 
-function isAllowedModifiedFile(rel, expectedBatch, guardLocation) {
-  const clean = String(rel || "").replace(/^\.\//, "");
-  if (!clean || path.isAbsolute(clean) || gate.hasParentTraversal(clean)) return false;
-  const targetFiles = new Set([
-    ...(Array.isArray(expectedBatch && expectedBatch.files) ? expectedBatch.files : []),
-    ...(expectedBatch && expectedBatch.file ? [expectedBatch.file] : []),
-  ]);
-  if (targetFiles.has(clean)) return true;
-  if (guardLocation && clean === String(guardLocation).replace(/^\.\//, "")) return true;
-  if (TEST_OR_BENCH_FILE.test(clean)) return true;
-  return false;
+/** @param {number | null} change */
+const percent = (change) => (change === null ? "from 0" : `${change > 0 ? "+" : ""}${(change * 100).toFixed(1)}%`);
+
+/** @param {number} value */
+const short = (value) => (Number.isInteger(value) ? String(value) : String(Number(value.toPrecision(4))));
+
+/** @param {Measured} m */
+const changeText = (m) =>
+  `${short(m.result.before)} -> ${short(m.result.after)}${m.unit ? ` ${m.unit}` : ""} (${percent(m.result.change)}${m.result.p === null ? "" : `, p=${m.result.p.toPrecision(2)}`})`;
+
+/**
+ * @param {Json} raw
+ * @param {readonly string[]} checkIds
+ * @param {number} minChange
+ * @returns {Proof}
+ */
+function readProof(raw, checkIds, minChange) {
+  const side = (Array.isArray(raw.side_effects) ? raw.side_effects : []).map((s, i) =>
+    readMeasurement(s, `side_effects[${i}]`, minChange),
+  );
+  const worse = side.find((s) => stats.mayBeWorse(s.result, s.direction));
+  if (worse)
+    throw new Error(
+      `side effect "${worse.metric}" may have regressed: ${changeText(worse)}; revert the batch, or show with more samples that it did not`,
+    );
+
+  if (raw.proof === "hazard-test") {
+    const measurable = checkIds.filter((id) => !vocab.HAZARD_CHECKS.includes(id));
+    if (measurable.length)
+      throw new Error(
+        `check ${measurable.join(", ")} is about speed or size, so it needs proof "benchmark", not "hazard-test"`,
+      );
+    const hazard = isRecord(raw.hazard_proof) ? raw.hazard_proof : {};
+    const proof = {
+      command: text(hazard.command),
+      before_result: text(hazard.before_result),
+      after_result: text(hazard.after_result),
+    };
+    if (
+      !proof.command ||
+      NOOP_COMMAND.test(proof.command) ||
+      !proof.before_result ||
+      !proof.after_result ||
+      proof.before_result === proof.after_result
+    )
+      throw new Error(
+        "a hazard-test proof needs hazard_proof { command, before_result, after_result }, with results that differ",
+      );
+    return { proof: "hazard-test", hazard_proof: proof, side_effects: side };
+  }
+  if (raw.proof !== "benchmark") throw new Error("proof must be one of benchmark, hazard-test");
+  const measurement = readMeasurement(raw.measurement, "measurement", minChange);
+  if (measurement.result.verdict !== "improved")
+    throw new Error(
+      `"${measurement.metric}" ${measurement.result.verdict === "noise" ? "did not change beyond noise" : "regressed"}: ${changeText(measurement)}; revert the batch`,
+    );
+  if (stats.tailGotWorse(measurement))
+    throw new Error(
+      `the median of "${measurement.metric}" improved, but its slowest samples got worse: ${stats.worstOf(measurement.before, measurement.direction)} -> ${stats.worstOf(measurement.after, measurement.direction)}; find the cause, or show with more samples that it was a stray`,
+    );
+  return { proof: "benchmark", measurement, side_effects: side };
 }
 
-function validateBatchResult(raw, expectedBatch, { plan = null, repo = null, planPath = null } = {}) {
+/**
+ * The files that snapshot.cjs saw change, or null when no patch was recorded.
+ * @param {string} planPath
+ * @param {string} batchId
+ */
+function recordedPatch(planPath, batchId) {
+  const file = path.join(path.dirname(planPath), "snapshots", batchId, "post-batch.json");
+  if (!fs.existsSync(file)) return null;
+  return {
+    files: texts(JSON.parse(fs.readFileSync(file, "utf8")).changed_files),
+    patch: path.join(path.dirname(planPath), "patches", `${batchId}.patch`),
+  };
+}
+
+/**
+ * Checks one batch result. Collects every problem, so an agent can fix them in one pass.
+ * @param {unknown} raw
+ * @param {ApplyBatch} expected
+ * @param {{ planId: string; planPath: string; checkFiles: boolean; minChange?: number }} context
+ * @returns {{ errors: string[]; warnings: string[]; record: BatchRecord | null }}
+ */
+function validateBatchResult(raw, expected, { planId, planPath, checkFiles, minChange = 0.02 }) {
+  /** @type {string[]} */
   const errors = [];
+  /** @type {string[]} */
   const warnings = [];
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { errors: ["result is not a JSON object"], warnings, record: null };
+  if (!isRecord(raw)) return { errors: ["the result is not a JSON object"], warnings, record: null };
 
-  if (typeof raw.batch_id !== "string" || !BATCH_ID_RE.test(raw.batch_id)) errors.push("invalid batch_id");
-  else if (expectedBatch && raw.batch_id !== expectedBatch.batch_id) errors.push(`batch_id "${raw.batch_id}" != expected "${expectedBatch.batch_id}"`);
+  if (raw.batch_id !== expected.batch_id) errors.push(`batch_id must be "${expected.batch_id}"`);
+  if (raw.plan_id !== planId) errors.push(`plan_id must be "${planId}"`);
+  const findingIds = texts(raw.finding_ids);
+  if (!sameSet(findingIds, expected.finding_ids))
+    errors.push(`finding_ids must be exactly ${expected.finding_ids.join(", ")}`);
+  const checkIds = texts(raw.catalogue_ids);
+  const unexpected = checkIds.filter((id) => !vocab.isValidCatalogueId(id) || !expected.catalogue_ids.includes(id));
+  if (!checkIds.length || unexpected.length)
+    errors.push(`catalogue_ids must come from ${expected.catalogue_ids.join(", ")}`);
+  const status = STATUSES.find((s) => s === raw.status);
+  if (!status) errors.push(`status must be one of ${STATUSES.join(", ")}`);
+  const reason = text(raw.reason);
+  if (!reason) errors.push("reason is required");
 
-  if (plan && plan.plan_id && raw.plan_id && raw.plan_id !== plan.plan_id) {
-    errors.push(`plan_id "${raw.plan_id}" != expected "${plan.plan_id}"`);
+  const common = {
+    batch_id: expected.batch_id,
+    finding_ids: findingIds,
+    catalogue_ids: checkIds,
+    reason,
+    risk_check: text(raw.risk_check),
+  };
+  if (status !== "kept") return { errors, warnings, record: errors.length || !status ? null : { ...common, status } };
+
+  const correctness = isRecord(raw.correctness) ? raw.correctness : {};
+  const commands = texts(correctness.commands).filter((c) => !NOOP_COMMAND.test(c));
+  if (correctness.passed !== true || !commands.length)
+    errors.push(
+      "a kept batch needs correctness.passed = true and at least one real test command (true, :, echo do not count)",
+    );
+
+  const guardRaw = isRecord(raw.regression_guard) ? raw.regression_guard : null;
+  const guard = guardRaw && {
+    added: guardRaw.added === true,
+    location: text(guardRaw.location),
+    description: text(guardRaw.description),
+  };
+  if (!guard?.added) warnings.push(`${expected.batch_id}: no regression guard was added (Part 1.13)`);
+
+  const filesModified = texts(raw.files_modified).map((f) => f.replace(/^\.\//, ""));
+  if (!filesModified.length) errors.push("a kept batch lists its changed files in files_modified");
+  const outside = filesModified.filter(
+    (f) => !expected.files.includes(f) && f !== guard?.location && !TEST_OR_BENCH_FILE.test(f),
+  );
+  if (outside.length) errors.push(`files outside the batch, its tests and its guard changed: ${outside.join(", ")}`);
+  const recorded = checkFiles ? recordedPatch(planPath, expected.batch_id) : null;
+  if (checkFiles && !recorded)
+    errors.push("no patch was recorded: run snapshot.cjs --action patch when you keep a batch");
+  if (recorded && !sameSet(recorded.files, filesModified))
+    errors.push(
+      `files_modified does not match the recorded patch, which changes: ${recorded.files.join(", ") || "nothing"}`,
+    );
+
+  try {
+    const proof = readProof(raw, checkIds, minChange);
+    if (errors.length) return { errors, warnings, record: null };
+    const kept = { ...common, status, files_modified: filesModified, patch: recorded?.patch ?? null, commands, guard };
+    return { errors, warnings, record: { ...kept, ...proof } };
+  } catch (error) {
+    errors.push(messageOf(error));
+    return { errors, warnings, record: null };
   }
-
-  if (!Array.isArray(raw.finding_ids) || !raw.finding_ids.length) {
-    errors.push("finding_ids must be a non-empty array");
-  } else if (expectedBatch && Array.isArray(expectedBatch.finding_ids) && !sameIdSet(raw.finding_ids, expectedBatch.finding_ids)) {
-    errors.push(`finding_ids [${raw.finding_ids.join(", ")}] do not match planned batch [${expectedBatch.finding_ids.join(", ")}]`);
-  }
-
-  if (!Array.isArray(raw.catalogue_ids) || !raw.catalogue_ids.length || !raw.catalogue_ids.every(classes.isValidCatalogueId)) {
-    errors.push("catalogue_ids must be a non-empty array of valid check IDs");
-  } else if (expectedBatch && Array.isArray(expectedBatch.catalogue_ids)) {
-    const plannedSet = new Set(expectedBatch.catalogue_ids);
-    const extra = raw.catalogue_ids.filter((id) => !plannedSet.has(id));
-    if (extra.length) errors.push(`catalogue_ids contain unexpected check ID(s): ${extra.join(", ")}`);
-  }
-
-  if (!STATUSES.includes(raw.status)) errors.push(`status must be one of ${STATUSES.join(", ")}`);
-  if (!Array.isArray(raw.files_modified)) errors.push("files_modified must be an array");
-  if (!raw.correctness || typeof raw.correctness !== "object" || !Array.isArray(raw.correctness.commands) || typeof raw.correctness.passed !== "boolean") {
-    errors.push("correctness requires commands[] and boolean passed");
-  }
-  if (typeof raw.reason !== "string" || !raw.reason.trim()) errors.push("reason is required");
-
-  const proof = raw.proof || (raw.hazard_proof && !raw.baseline ? "hazard-test" : "benchmark");
-  if (!PROOFS.includes(proof)) errors.push(`proof must be one of ${PROOFS.join(", ")}`);
-
-  if (raw.status === "kept") {
-    // 1. Real correctness commands
-    if (!raw.correctness || raw.correctness.passed !== true || !raw.correctness.commands.length) {
-      errors.push("kept batch MUST have correctness.passed === true with at least one executed command");
-    } else {
-      const nonEmptyCmds = raw.correctness.commands.map((c) => String(c || "").trim()).filter(Boolean);
-      const realCmds = nonEmptyCmds.filter((c) => !NOOP_CMD_RE.test(c));
-      if (!realCmds.length) {
-        errors.push("kept batch correctness.commands cannot consist solely of no-op shell commands (true, :, echo, exit 0)");
-      }
-    }
-
-    // 2. Modified files scope & disk verification
-    if (!Array.isArray(raw.files_modified) || !raw.files_modified.length) {
-      errors.push("kept batch MUST list at least one file in files_modified");
-    } else {
-      const guardLoc = raw.regression_guard && typeof raw.regression_guard.location === "string" ? raw.regression_guard.location : null;
-      if (expectedBatch) {
-        const disallowed = raw.files_modified.filter((f) => !isAllowedModifiedFile(f, expectedBatch, guardLoc));
-        if (disallowed.length) {
-          errors.push(`kept batch modified file(s) outside planned targets/tests/guards: ${disallowed.join(", ")}`);
-        }
-      }
-      if (repo) {
-        let changedCount = 0;
-        let sawHashBaseline = false;
-        const postSnapPath = planPath ? path.join(path.dirname(planPath), "snapshots", raw.batch_id, "post-batch.json") : null;
-        const postSnap = postSnapPath && fs.existsSync(postSnapPath) ? JSON.parse(fs.readFileSync(postSnapPath, "utf8")) : null;
-        const preHashes = (plan && plan.pre_hashes) || {};
-        for (const rel of raw.files_modified) {
-          const clean = String(rel).replace(/^\.\//, "");
-          const full = path.join(repo, clean);
-          const curHash = sha256File(full);
-          if (!curHash) {
-            errors.push(`kept batch files_modified entry "${clean}" does not exist in --repo`);
-            continue;
-          }
-          if (postSnap && Array.isArray(postSnap.changed_files) && postSnap.changed_files.includes(clean)) {
-            sawHashBaseline = true;
-            changedCount += 1;
-          } else if (Object.prototype.hasOwnProperty.call(preHashes, clean)) {
-            sawHashBaseline = true;
-            if (preHashes[clean] !== curHash) changedCount += 1;
-          }
-        }
-        if (sawHashBaseline && changedCount === 0) {
-          errors.push("kept batch files_modified show no disk changes compared to pre-batch hashes");
-        }
-      }
-    }
-
-    // 3. Measurement or hazard-test proof
-    if (proof === "hazard-test") {
-      const hp = raw.hazard_proof;
-      const validHp = hp && typeof hp === "object"
-        && typeof hp.command === "string" && hp.command.trim() && !NOOP_CMD_RE.test(hp.command)
-        && typeof hp.before_result === "string" && hp.before_result.trim()
-        && typeof hp.after_result === "string" && hp.after_result.trim();
-      if (!validHp) {
-        errors.push("kept batch with proof \"hazard-test\" MUST record hazard_proof { command, before_result, after_result }");
-      }
-    } else {
-      const hasBase = raw.baseline && typeof raw.baseline.command === "string" && raw.baseline.command.trim()
-        && typeof raw.baseline.metric === "string" && raw.baseline.metric.trim()
-        && typeof raw.baseline.value === "string" && raw.baseline.value.trim();
-      const hasAfter = raw.after && typeof raw.after.command === "string" && raw.after.command.trim()
-        && typeof raw.after.metric === "string" && raw.after.metric.trim()
-        && typeof raw.after.value === "string" && raw.after.value.trim()
-        && typeof raw.after.delta === "string" && raw.after.delta.trim();
-      if (!hasBase || !hasAfter) {
-        errors.push("kept batch MUST record both baseline (command, metric, value, numeric) and after (command, metric, value, numeric, direction, delta)");
-      } else {
-        if (raw.baseline.command.trim() !== raw.after.command.trim()) {
-          errors.push("kept batch baseline.command and after.command must match (run the same benchmark before and after)");
-        }
-        if (raw.baseline.metric.trim().toLowerCase() !== raw.after.metric.trim().toLowerCase()) {
-          errors.push("kept batch baseline.metric and after.metric must measure the same metric");
-        }
-        const bNum = raw.baseline.numeric;
-        const aNum = raw.after.numeric;
-        const dir = raw.after.direction || raw.baseline.direction;
-        if (typeof bNum !== "number" || !Number.isFinite(bNum) || typeof aNum !== "number" || !Number.isFinite(aNum)) {
-          errors.push("kept benchmark batch MUST include finite numeric values in baseline.numeric and after.numeric");
-        } else if (!DIRECTIONS.includes(dir)) {
-          errors.push(`kept benchmark batch MUST include direction (${DIRECTIONS.join(" | ")}) on after or baseline`);
-        } else {
-          const improved = dir === "lower_is_better" ? aNum < bNum : aNum > bNum;
-          if (!improved) {
-            errors.push(`kept benchmark batch did not improve (${bNum} -> ${aNum} with direction ${dir})`);
-          }
-        }
-      }
-    }
-
-    if (!raw.regression_guard || raw.regression_guard.added !== true) {
-      warnings.push(`${raw.batch_id}: no Part 1.13 regression guard added`);
-    }
-  }
-
-  if (raw.status === "reverted" && raw.files_modified && raw.files_modified.length) {
-    warnings.push(`${raw.batch_id}: reverted batch lists files_modified — confirm snapshot.cjs --action restore cleaned the working tree`);
-  }
-
-  return { errors, warnings, record: errors.length ? null : { ...raw, proof } };
 }
 
+/** @param {unknown} value */
+const cell = (value) => sanitize.escapeMd(sanitize.singleLine(value)).replace(/\|/g, "\\|");
+
+/** @param {KeptRecord} b */
+function keptRow(b) {
+  const files = b.files_modified.map(sanitize.codeSpan).join(", ").replace(/\|/g, "\\|");
+  const guard = b.guard?.added ? b.guard.location || "yes" : "none";
+  const proof =
+    b.proof === "benchmark"
+      ? [
+          b.measurement.metric,
+          `${short(b.measurement.result.before)} ${b.measurement.unit}`,
+          `${short(b.measurement.result.after)} ${b.measurement.unit}`,
+          percent(b.measurement.result.change),
+        ]
+      : ["hazard test", b.hazard_proof.before_result, b.hazard_proof.after_result, "hazard closed"];
+  return `| ${sanitize.codeSpan(b.batch_id)} | ${cell(b.catalogue_ids.join(", "))} | ${files} | ${proof.map(cell).join(" | ")} | ${cell(guard)} |`;
+}
+
+/** @param {KeptRecord} b */
+function keptDetail(b) {
+  const esc = sanitize.escapeMd;
+  const lines = [
+    `### ${sanitize.codeSpan(b.batch_id)} (${b.catalogue_ids.join(", ")}): ${b.finding_ids.join(", ")}`,
+    "",
+  ];
+  if (b.proof === "benchmark") {
+    const m = b.measurement;
+    lines.push(
+      `- **Measured:** ${esc(m.metric)} ${changeText(m)} from ${m.before.length} and ${m.after.length} sample(s)`,
+    );
+    lines.push(`- **Command:** ${sanitize.codeSpan(m.command)}${m.input_scale ? ` (${esc(m.input_scale)})` : ""}`);
+  } else {
+    const h = b.hazard_proof;
+    lines.push(`- **Hazard test:** ${sanitize.codeSpan(h.command)}: ${esc(h.before_result)} -> ${esc(h.after_result)}`);
+  }
+  for (const s of b.side_effects)
+    lines.push(`- **Side effect checked:** ${esc(s.metric)} ${changeText(s)}, ${s.result.verdict}`);
+  lines.push(`- **Correctness:** passed (${sanitize.codeSpan(b.commands.join(" && "))})`);
+  if (b.risk_check) lines.push(`- **Risk check:** ${esc(b.risk_check)}`);
+  if (b.guard)
+    lines.push(
+      `- **Regression guard:** ${b.guard.added ? `added at ${sanitize.codeSpan(b.guard.location || "the test suite")}` : "proposed"}: ${esc(b.guard.description)}`,
+    );
+  if (b.patch) lines.push(`- **Undo:** ${sanitize.codeSpan(`git apply -R "${b.patch}"`)}`);
+  lines.push(`- **Decision:** ${esc(b.reason)}`, "");
+  return lines;
+}
+
+/** @param {ApplyLog} log */
 function renderMarkdown(log) {
   const s = log.summary;
   const lines = [
-    "# Performance Optimisation Apply Report",
+    "# Performance optimisation report",
     "",
-    `- **Batches planned:** ${s.planned} | **Recorded:** ${s.recorded} | **Kept:** ${s.kept} | **Reverted:** ${s.reverted} | **Deferred:** ${s.deferred} | **Superseded:** ${s.superseded}`,
-    `- **Regression guards added (Part 1.13):** ${s.guards_added}`,
+    `- **Batches:** ${s.planned} planned, ${s.recorded} recorded: ${s.kept} kept, ${s.reverted} reverted, ${s.deferred} deferred, ${s.superseded} superseded`,
+    `- **Regression guards added:** ${s.guards_added}`,
+    "",
   ];
-  if (log.gaps.length) {
-    lines.push("", "## Validation gaps", "");
-    for (const g of log.gaps) lines.push(`- ${gate.escapeMd(g)}`);
-  }
-  if (log.warnings.length) {
-    lines.push("", "## Warnings", "");
-    for (const w of log.warnings) lines.push(`- ${gate.escapeMd(w)}`);
-  }
+  /** @param {string} title @param {string[]} items */
+  const section = (title, items) => {
+    if (items.length) lines.push(`## ${title}`, "", ...items.map((i) => `- ${sanitize.escapeMd(i)}`), "");
+  };
+  section("Not accepted", log.gaps);
+  section("Warnings", log.warnings);
 
-  const kept = log.batches.filter((b) => b.status === "kept");
-  lines.push("", `## Kept optimisations (${kept.length})`, "");
-  if (!kept.length) {
-    lines.push("None.", "");
-  } else {
-    lines.push("| Batch | Check | Files | Proof / Metric | Baseline | After | Delta | Guard |");
-    lines.push("|-------|-------|-------|----------------|----------|-------|-------|-------|");
-    for (const b of kept) {
-      const guard = b.regression_guard && b.regression_guard.added ? (b.regression_guard.location || "yes") : "none";
-      const metricCol = b.proof === "hazard-test" ? "hazard-test" : b.baseline.metric;
-      const baseCol = b.proof === "hazard-test" ? b.hazard_proof.before_result : b.baseline.value;
-      const afterCol = b.proof === "hazard-test" ? b.hazard_proof.after_result : b.after.value;
-      const deltaCol = b.proof === "hazard-test" ? "hazard closed" : b.after.delta;
-      lines.push(`| ${gate.codeSpan(b.batch_id)} | ${mdCell(b.catalogue_ids.join(", "))} | ${b.files_modified.map((f) => gate.codeSpan(f)).join(", ")} | ${mdCell(metricCol)} | ${mdCell(baseCol)} | ${mdCell(afterCol)} | **${mdCell(deltaCol)}** | ${mdCell(guard)} |`);
-    }
-    lines.push("");
-    for (const b of kept) {
-      lines.push(`### ${gate.codeSpan(b.batch_id)} (${b.catalogue_ids.join(", ")}) — ${b.finding_ids.join(", ")}`);
-      if (b.proof === "hazard-test") {
-        lines.push(`- **Hazard proof:** ${gate.codeSpan(b.hazard_proof.command)} — before: ${gate.escapeMd(b.hazard_proof.before_result)} -> after: ${gate.escapeMd(b.hazard_proof.after_result)}`);
-      } else {
-        lines.push(`- **Baseline:** ${gate.codeSpan(b.baseline.command)} -> ${gate.escapeMd(b.baseline.value)}${b.baseline.input_scale ? ` (${gate.escapeMd(b.baseline.input_scale)})` : ""}`);
-        lines.push(`- **After:** ${gate.codeSpan(b.after.command)} -> ${gate.escapeMd(b.after.value)} (**${gate.escapeMd(b.after.delta)}**)`);
-      }
-      lines.push(`- **Correctness:** PASS (${gate.codeSpan(b.correctness.commands.join(" && "))})`);
-      if (b.risk_check) lines.push(`- **Risk check:** ${gate.escapeMd(b.risk_check)}`);
-      if (b.regression_guard) lines.push(`- **Regression guard (1.13):** ${b.regression_guard.added ? `added at ${gate.codeSpan(b.regression_guard.location || "suite")} — ` : "proposed — "}${gate.escapeMd(b.regression_guard.description || "")}`);
-      lines.push(`- **Decision:** ${gate.escapeMd(b.reason)}`, "");
-    }
-  }
-
-  const reverted = log.batches.filter((b) => b.status === "reverted");
-  if (reverted.length) {
-    lines.push(`## Reverted attempts (${reverted.length})`, "");
-    for (const b of reverted) {
-      const delta = b.after && b.after.delta ? ` (${b.after.delta})` : "";
-      lines.push(`- ${gate.codeSpan(b.batch_id)} (${b.catalogue_ids.join(", ")}): ${gate.escapeMd(b.reason)}${gate.escapeMd(delta)}`);
-    }
+  const kept = log.batches.flatMap((b) => (b.status === "kept" ? [b] : []));
+  lines.push(`## Kept (${kept.length})`, "");
+  if (kept.length)
+    lines.push(
+      "| Batch | Check | Files | Metric | Before | After | Change | Guard |",
+      "|-------|-------|-------|--------|--------|-------|--------|-------|",
+      ...kept.map(keptRow),
+      "",
+      ...kept.flatMap(keptDetail),
+    );
+  else lines.push("None.", "");
+  for (const status of /** @type {const} */ (["reverted", "deferred", "superseded"])) {
+    const rows = log.batches.filter((b) => b.status === status);
+    if (!rows.length) continue;
+    lines.push(`## ${status.charAt(0).toUpperCase()}${status.slice(1)} (${rows.length})`, "");
+    for (const b of rows)
+      lines.push(`- ${sanitize.codeSpan(b.batch_id)} (${b.catalogue_ids.join(", ")}): ${sanitize.escapeMd(b.reason)}`);
     lines.push("");
   }
-
-  const deferred = log.batches.filter((b) => b.status === "deferred" || b.status === "superseded");
-  if (deferred.length) {
-    lines.push(`## Deferred / Superseded (${deferred.length})`, "");
-    for (const b of deferred) lines.push(`- ${gate.codeSpan(b.batch_id)} (${b.status}, ${b.catalogue_ids.join(", ")}): ${gate.escapeMd(b.reason)}`);
-    lines.push("");
-  }
-
   return `${lines.join("\n").trim()}\n`;
 }
 
+/** @param {ReturnType<typeof parseArgs>} opts */
 function record(opts) {
-  const planPath = path.resolve(opts.plan);
-  const plan = JSON.parse(fs.readFileSync(planPath, "utf8"));
-  if (!plan || !Array.isArray(plan.batches)) throw new Error("invalid apply-plan.json");
-
-  const recorded = [];
+  /** @type {ApplyPlan} */
+  const plan = JSON.parse(fs.readFileSync(opts.plan, "utf8"));
+  if (!plan || !Array.isArray(plan.batches)) throw new Error(`${opts.plan} is not an apply plan`);
+  /** @type {BatchRecord[]} */
+  const batches = [];
+  /** @type {string[]} */
   const gaps = [];
+  /** @type {string[]} */
   const warnings = [];
-
+  const context = {
+    planId: plan.plan_id,
+    planPath: opts.plan,
+    checkFiles: opts.repo !== null,
+    minChange: opts.minChange,
+  };
   for (const expected of plan.batches) {
-    const file = [".json", ".txt", ".md"].map((ext) => path.join(opts.results, `${expected.batch_id}${ext}`)).find((f) => fs.existsSync(f));
-    if (!file) { gaps.push(`${expected.batch_id}: missing result file`); continue; }
-    let parsed;
-    try { parsed = gate.extractObject(fs.readFileSync(file, "utf8"), "finding_ids", "applier"); }
-    catch (e) { gaps.push(`${expected.batch_id}: ${e.message}`); continue; }
-    const check = validateBatchResult(parsed, expected, { plan, repo: opts.repo ? path.resolve(opts.repo) : null, planPath });
-    if (check.errors.length) {
-      for (const err of check.errors) gaps.push(`${expected.batch_id}: ${err}`);
+    const file = [".json", ".txt", ".md"]
+      .map((ext) => path.join(opts.results, `${expected.batch_id}${ext}`))
+      .find((f) => fs.existsSync(f));
+    if (!file) {
+      gaps.push(`${expected.batch_id}: no result file`);
       continue;
     }
-    warnings.push(...check.warnings);
-    recorded.push(check.record);
+    try {
+      const raw = extractObject(fs.readFileSync(file, "utf8"), "finding_ids", "applier");
+      const checked = validateBatchResult(raw, expected, context);
+      gaps.push(...checked.errors.map((e) => `${expected.batch_id}: ${e}`));
+      warnings.push(...checked.warnings);
+      if (checked.record) batches.push(checked.record);
+    } catch (error) {
+      gaps.push(`${expected.batch_id}: ${messageOf(error)}`);
+    }
   }
 
-  const count = (s) => recorded.filter((b) => b.status === s).length;
+  /** @param {Status} status */
+  const count = (status) => batches.filter((b) => b.status === status).length;
+  /** @type {ApplyLog} */
   const log = {
-    version: 2,
-    plan_id: plan.plan_id || null,
-    plan: planPath,
+    version: 3,
+    plan_id: plan.plan_id,
+    plan: opts.plan,
     summary: {
       planned: plan.batches.length,
-      recorded: recorded.length,
+      recorded: batches.length,
       kept: count("kept"),
       reverted: count("reverted"),
       deferred: count("deferred"),
       superseded: count("superseded"),
-      guards_added: recorded.filter((b) => b.status === "kept" && b.regression_guard && b.regression_guard.added === true).length,
+      guards_added: batches.filter((b) => b.status === "kept" && b.guard?.added).length,
       gaps: gaps.length,
     },
-    batches: recorded,
+    batches,
     gaps,
     warnings,
   };
-
-  const outDir = path.resolve(opts.out);
-  fs.mkdirSync(outDir, { recursive: true });
-  fs.writeFileSync(path.join(outDir, "apply-log.json"), `${JSON.stringify(log, null, 2)}\n`, "utf8");
-  fs.writeFileSync(path.join(outDir, "APPLY-REPORT.md"), renderMarkdown(log), "utf8");
+  fs.mkdirSync(opts.out, { recursive: true });
+  fs.writeFileSync(path.join(opts.out, "apply-log.json"), `${JSON.stringify(log, null, 2)}\n`);
+  fs.writeFileSync(path.join(opts.out, "APPLY-REPORT.md"), renderMarkdown(log));
   return { exit: gaps.length ? EXIT_GAPS : 0, log };
 }
 
-function main(argv = process.argv.slice(2)) {
-  let opts;
-  try { opts = parseArgs(argv); } catch (e) { process.stderr.write(`record-apply: ${e.message}\n`); return 2; }
-  if (opts.help) {
-    process.stdout.write("Usage: node record-apply.cjs --plan <apply-plan.json> --results <dir> --out <dir> [--repo <dir>]\n");
-    return 0;
-  }
-  try {
-    const res = record(opts);
-    const s = res.log.summary;
-    process.stdout.write(`record-apply: ${s.kept} kept, ${s.reverted} reverted, ${s.deferred} deferred, ${s.guards_added} regression guard(s), ${s.gaps} gap(s) -> ${path.resolve(opts.out, "APPLY-REPORT.md")}\n`);
-    return res.exit;
-  } catch (e) {
-    process.stderr.write(`record-apply: ${e.message}\n`);
-    return 2;
-  }
-}
+const main = cliMain({
+  name: "record-apply",
+  usage:
+    "Usage: node record-apply.cjs --plan <apply-plan.json> --results <dir> --out <dir> [--repo <dir>] [--min-change-pct 2]",
+  parse: parseArgs,
+  run(opts) {
+    const { exit, log } = record(opts);
+    const s = log.summary;
+    process.stdout.write(
+      `record-apply: ${s.kept} kept, ${s.reverted} reverted, ${s.deferred} deferred, ${s.guards_added} regression guard(s), ${s.gaps} gap(s) -> ${path.join(opts.out, "APPLY-REPORT.md")}\n`,
+    );
+    return exit;
+  },
+});
 
-module.exports = { DIRECTIONS, EXIT_GAPS, PROOFS, STATUSES, main, mdCell, parseArgs, record, validateBatchResult };
+module.exports = { main };
 
 if (require.main === module) process.exit(main());

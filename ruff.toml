@@ -1,0 +1,11 @@
+line-length = 120
+target-version = "py311"
+# Oh My Pi puts `tool` in scope when it loads omp-source.py.
+builtins = ["tool"]
+
+[lint]
+select = ["E", "F", "B", "UP", "S", "SIM"]
+
+[lint.per-file-ignores]
+# The test loads the tool the way Oh My Pi does.
+"tests/**" = ["S102"]

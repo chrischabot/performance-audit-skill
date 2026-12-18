@@ -4,3 +4,6 @@ node_modules/
 .performance-audit/
 __pycache__/
 *.pyc
+.stryker-tmp/
+reports/
+.ruff_cache/

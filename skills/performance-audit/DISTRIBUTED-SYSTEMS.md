@@ -1,6 +1,7 @@
 # Part 11: Distributed Systems and Data Flow
-Signals: queue, broker, kafka, sqs, rabbitmq, nats, pubsub, consumer, producer, partition, offset, backpressure, rate_?limit, throttle, admission, load_?shed, batch, idempotency, dedup, quorum, consensus, raft, distributed_?lock, redlock, two_?phase, 2pc, saga, outbox, cdc, debezium, fan_?out, circuit_?breaker, bulkhead, deadline, autoscale, hpa, dlq, dead_?letter
-Path signals: queue, worker, consumer, producer, broker, kafka, pubsub, pipeline, stream, distributed, sync, rpc, service, gateway, mesh, infra
+Signals: queue, broker, kafka*, sqs, rabbitmq, nats, pubsub, consumer, producer, backpressure, rate_?limit, throttle, admission, load_?shed, idempotency, dedup, quorum, consensus, raft, distributed_?lock, redlock, two_?phase, 2pc, saga, outbox, cdc, debezium, fan_?out, circuit_?breaker, bulkhead, deadline, autoscale, hpa, dlq, dead_?letter
+Weak signals: offset, partition, batch
+Path signals: queue, worker, consumer, producer, broker, kafka, pubsub, pipeline, stream, distributed, sync, rpc, gateway, mesh, infra
 
 #### When to use this file
 

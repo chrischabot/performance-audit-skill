@@ -1,0 +1,29 @@
+{
+  "about": "Python batch job: a 9 GB file read into memory and a commit for each of 90 million rows. The HTTP lookup is already cached.",
+  "must_find": [
+    {
+      "what": "the whole export is held in memory",
+      "file": "ingest/parse.py",
+      "lines": [5, 8],
+      "checks": ["4.10", "4.15", "4.11", "4.3"],
+      "min_severity": "high"
+    },
+    {
+      "what": "one insert and one commit for each row",
+      "file": "ingest/load.py",
+      "lines": [8, 16],
+      "checks": ["10.5", "10.6", "8.1", "7.6"],
+      "min_severity": "high"
+    }
+  ],
+  "must_not_flag": [
+    {
+      "what": "cached lookup of a few regions",
+      "file": "ingest/enrich.py"
+    },
+    {
+      "what": "three-part string built once",
+      "file": "ingest/report.py"
+    }
+  ]
+}

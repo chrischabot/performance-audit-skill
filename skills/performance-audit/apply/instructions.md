@@ -10,10 +10,11 @@ You are applying ONE isolated performance optimisation batch to this repository.
 - {{DATA_RULE}}
 - {{SECRET_RULE}}
 - Touch ONLY the target files listed in this batch (plus tests, benchmarks, and regression guards for them). Do not refactor unrelated code.
-- Never commit, push, publish, or benchmark against production/external services unless explicitly instructed by the user.
+- Never commit (a snapshot cannot undo a commit, and `restore` refuses), push, publish, or benchmark against production/external services unless explicitly instructed by the user.
 - **Snapshot before editing:** Run the `apply/snapshot.cjs --action save` command shown in the batch header BEFORE making any edit.
-- **Safe revert on failure:** If the batch fails tests or fails the keep-or-revert gate, NEVER run raw `git checkout -- <file>` (which destroys earlier kept batches on the same file or unrelated edits). Run `apply/snapshot.cjs --action restore` to restore the exact pre-batch state and remove scratch files created by this batch, then record `"status": "reverted"` with `"files_modified": []`.
-- **Save patch on keep:** When keeping a batch, run `apply/snapshot.cjs --action patch` before writing the JSON result.
+- **Safe revert on failure:** If the batch fails tests or fails the keep-or-revert gate, NEVER run raw `git checkout -- <file>` (which destroys earlier kept batches on the same file or unrelated edits). Run `apply/snapshot.cjs --action restore`, which puts back every file, symbolic link and staged change that git could see at save and removes files the batch created, then record `"status": "reverted"` with `"files_modified": []`.
+- **Save the patch last:** When keeping a batch, finish every edit first, including the regression guard, then run `apply/snapshot.cjs --action patch`, then write the JSON result. `files_modified` must list exactly the files that the patch reports. An edit after the patch is not in it, so the owner could not undo the batch cleanly.
+- **The samples are yours to get right:** `record-apply.cjs` checks the numbers that you write down. It does not run your commands. Record only values that a command printed in this run.
 
 ## Method
 
@@ -21,15 +22,16 @@ You are applying ONE isolated performance optimisation batch to this repository.
 2. **Save pre-batch snapshot:** Run `snapshot.cjs --action save` for this batch.
 3. **Capture per-batch baseline (Part 1):**
    - Run the relevant existing test suite (plus type-check/lint if configured) and confirm it is green before editing.
-   - Run the existing benchmark, profiler, `EXPLAIN`, or bundle/binary size command for the target hot path — or write a focused, repeatable local benchmark with realistic input size and warm-up (`[1.2]`). Record exact command, sample count, unit, numeric value (`numeric`), direction (`lower_is_better` or `higher_is_better`), and variance. For structural hazards without a throughput metric (e.g. missing timeout, unbounded leak), run a failing/demonstration reproduction test (`proof: "hazard-test"`).
+   - Run the existing benchmark, profiler, `EXPLAIN`, or bundle/binary size command for the target hot path — or write a focused, repeatable local benchmark with realistic input size and warm-up (`[1.2]`). Run it at least 5 times and keep every value: `measurement.before` holds the raw samples, not a summary. Five a side is the minimum, and proves only a large, clean win: take 10 or more when the values vary. For a count or a size that is the same on every run (queries, bytes, allocations), one value with `"deterministic": true` is enough. A timing, a rate or a CPU share is never deterministic. Also sample any metric that the fix could make worse, such as peak memory for a new cache or p99 latency for a batch. For structural hazards without a throughput metric (a missing timeout, an unbounded leak), run a test that shows the hazard and fails (`proof: "hazard-test"`).
 4. **Implement minimal fix:** Apply the smallest clean source change that resolves the root cause of the finding(s) in this batch without changing unrelated behaviour.
 5. **Verify correctness:** Re-run real test, type-check, and lint commands (never no-op placeholders), and add targeted edge-case tests covering the risks recorded in each finding's `risk` field (e.g., cache invalidation, empty inputs, concurrency races, keyset pagination boundary).
-6. **Re-measure (after):** Run the **exact same** benchmark, profiler, query plan, or size command under the same conditions (matching `baseline.command` and `baseline.metric`). Record `after.numeric`, `after.direction`, and `after.delta`.
+6. **Re-measure (after):** Run the **exact same** command under the same conditions, at least 5 times, and put the raw values in `measurement.after`. Alternate old and new code when you can, so heat or background load affects both sides. Do not compute a delta: `record-apply.cjs` computes the medians, the change, and whether it is above noise.
 7. **Decide keep, revert, or defer:**
-   - `kept`: real correctness tests pass AND either (a) `proof: "benchmark"` with measured numeric improvement clearly above noise, OR (b) `proof: "hazard-test"` with `hazard_proof` proving the structural hazard (leak, unbounded queue/query, missing timeout, catastrophic backtracking) is closed. Run `snapshot.cjs --action patch`.
+   - `kept`: real correctness tests pass AND either (a) `proof: "benchmark"` with an improvement above noise (a rank test at p < 0.01 and a median change of at least 2%), slowest samples that did not get much worse, and no `side_effects` metric that looks worse (5% or more, or p < 0.10), OR (b) `proof: "hazard-test"` with a `hazard_proof` whose `before_result` and `after_result` show that the hazard is closed. Only a check about a hazard accepts (b): {{HAZARD_CHECKS}}. Every other check needs a benchmark.
    - `reverted`: correctness failed, tail latency/memory regressed, or measured gain is inside noise and does not justify added complexity. Run `snapshot.cjs --action restore` cleanly!
    - `deferred`: requires external infra/migration or breaking API/consistency change needing owner sign-off. Run `snapshot.cjs --action restore` if any scratch edits were made.
-8. **Add regression guard (`[1.13]`):** For every `kept` batch, add or propose a benchmark, query-count assertion, complexity test, or size budget check that prevents regression.
+8. **Add the regression guard (`[1.13]`), for a batch that you keep:** add a benchmark, query-count assertion, complexity test, or size budget check that fails when the gain is lost. Then run the correctness commands again, with the guard in place.
+9. **Save the patch, then the result:** run `snapshot.cjs --action patch` for a batch that you keep, and write the JSON result.
 
 ## Output
 
@@ -44,21 +46,26 @@ You are applying ONE isolated performance optimisation batch to this repository.
   "status": "kept | reverted | deferred | superseded",
   "proof": "benchmark | hazard-test",
   "files_modified": ["src/service/matcher.ts"],
-  "baseline": {
-    "command": "exact command run (required for proof: benchmark)",
-    "metric": "e.g. p99 latency ms | ops/sec | allocs/op | queries/req | bundle KB",
-    "value": "exact baseline string with unit and variance",
-    "numeric": 412.0,
-    "input_scale": "e.g. 50,000 items, 10 runs after 2 warm-up runs"
+  "measurement": {
+    "command": "the one command that produced both sample sets (required for proof: benchmark)",
+    "metric": "p99 latency",
+    "unit": "ms",
+    "direction": "lower_is_better",
+    "input_scale": "50,000 items, 2 warm-up runs discarded",
+    "deterministic": false,
+    "before": [412.0, 409.5, 418.2, 411.1, 414.7],
+    "after": [29.1, 28.8, 30.4, 29.0, 29.6]
   },
-  "after": {
-    "command": "same command run after fix (must match baseline.command)",
-    "metric": "same metric (must match baseline.metric)",
-    "value": "exact post-fix string with unit and variance",
-    "numeric": 29.0,
-    "direction": "lower_is_better | higher_is_better",
-    "delta": "e.g. 14.2x faster (-93.0% p99 latency, 412 ms -> 29 ms)"
-  },
+  "side_effects": [
+    {
+      "command": "the command that measured a metric this fix could make worse",
+      "metric": "peak RSS",
+      "unit": "MB",
+      "direction": "lower_is_better",
+      "before": [118, 119, 118, 120, 118],
+      "after": [119, 118, 120, 119, 118]
+    }
+  ],
   "hazard_proof": {
     "command": "only for proof: hazard-test — exact stress/regression test command",
     "before_result": "what failed or grew unbounded before the fix",

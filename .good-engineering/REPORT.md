@@ -1,0 +1,80 @@
+# Engineering report: performance-audit-skill
+
+Written by an `init` run of the good-engineering skill on 2026-12-18. `state.json` next to this file holds the status and evidence of every control.
+
+## Stack
+
+JavaScript (CommonJS) checked by TypeScript through JSDoc, and one Python file for Oh My Pi. The product in `skills/` has no dependencies and runs on Node.js 18. Development tools are pinned in `package-lock.json` and `.nvmrc`.
+
+## Posture
+
+| Pillar | Before | Now |
+|---|---|---|
+| Codebase shape | 0 of 5 | 4 of 4 |
+| Static analysis | 0 of 6 | 6 of 6 |
+| Testing | 0 of 6 | 6 of 6 |
+| Formal methods | 0 of 3 | 1 of 1 |
+| Runtime | 0 of 5 | 4 of 4 |
+| Feedback loop | 0 of 5 | 5 of 5 |
+| Agent judgment | 0 of 2 | 2 of 2 |
+
+28 controls are active and 4 do not apply (codemods, model checking, proofs, observability); `state.json` says why. There are no baselines to pay down: type escapes, oversized modules and TODO markers are all 0.
+
+## Guardrails, and the fault that each one caught
+
+`sh scripts/ready.sh` runs all of these except the last two, and CI runs the same script. Each fault was planted in a copy of the repository, and the check had to pass before it and fail after it.
+
+| Check | Planted fault |
+|---|---|
+| Biome format, lint | A badly spaced list; an unused variable |
+| Ruff, ShellCheck, actionlint | A late import; an unquoted `rm -rf`; a misspelt `runs-on` |
+| `tsc` strict, Node.js 18 library | A number passed as a path; `toSorted`, which Node.js 18 does not have |
+| `lint/rules.cjs` | `main` run before `module.exports`; an npm package required by the skill. Six rules, each with a failing example in `tests/lint/` |
+| `lint/shape.cjs` | An `any`; a module of 820 lines |
+| `lint/text.cjs` | A right-to-left override in the README; origin-story wording |
+| Import layers | `lib/` requiring a workflow; an import cycle |
+| Dead exports, Knip | An export and a file that nothing uses |
+| Gitleaks | A cloud key in an untracked file |
+| Contract tests | An option that does not exist, in a document; a broken link; a severity that only the schema knows |
+| Golden tests | A renamed heading in the final report |
+| Model test of snapshots | The git index not restored |
+| Property tests | The rank test turned round |
+| Fault injection | A killed agent whose child process survives |
+| Scaling benchmark | The full scan that `merge-units.cjs` had until this run, and a nested loop in the planner. It counts block executions instead of time: both show as exactly 16.0x for 4x the input, with the line. Three timing versions came first and were too noisy to trust |
+| Mutation tests (`npm run mutation`) | 1,205 mutants, 85% detected; under 80% fails |
+| Evals (`evals/`) | Not fault-tested: the first run found 9 of 9 planted bottlenecks and flagged no decoy |
+
+`npm audit` is in the gate at level `high`. It was not fault-tested.
+
+## Defects that the new checks exposed, now fixed
+
+- **Restoring a reverted batch could damage files.** `snapshot.cjs` wrote through symbolic links into other files, left edits in untracked files (such as a benchmark from an earlier kept batch), and failed on staged files.
+- **A gain inside noise counted as a win.** `record-apply.cjs` accepted 410 ms to 409.9 ms, and a batch that had changed nothing.
+- **A denied directory could be read.** With opencode, `--deny` on a directory that was also named with `--read` had no effect.
+- **Merging was quadratic.** 8,000 findings took 2.8 s, and now take 0.3 s.
+- **Crashes** on a Claude event with plain text content, on `null` entries in a baseline or an inventory, and on emoji in quoted paths.
+- **Silent gaps:** reports did not say that symbolic links were skipped or that baseline findings were dropped.
+
+## Defects that an outside review found, now fixed
+
+Gemini 4 Neon read the whole skill after this run. Each point below was confirmed against the code or the upstream documentation before it was fixed, and has a regression test, except the advice.
+
+- **The apply gate could be talked round.** It took one timing sample as proof, a "hazard test" for a check about speed, and a side effect that was 38% worse. With tied samples it accepted p = 0.024 as p < 0.01. It now computes the exact test with ties, looks at the slowest samples, and uses a lower bar for harm than for a win.
+- **The apply steps contradicted each other.** The regression guard was added after the patch was saved, so the record was rejected.
+- **Restore** stopped on a nested git repository and widened private file modes.
+- **Checks were chosen badly.** `JSON.stringify`, `ORDER BY` and `opt-level` never matched their signals. A C# service got no advice, and a Java service got browser advice. A stock `postgresql.conf` was skipped.
+- **Findings were lost or changed in merging.** Two defects with one title in a file became one, a finding inherited the condition of the one it replaced, and unverified locations lost their mark.
+- **The CI examples** never posted a comment and started the agent without the read-only limits. A test now runs both diff-review examples, with a stub agent.
+- **Advice was out of date** for nginx, Django, SQLAlchemy, Prisma, Go, Next.js and Vite, and lacked warnings for reader-writer locks, `mmap` and `sendfile` over TLS.
+
+## Limits
+
+- The apply gate checks the numbers that an agent writes down. It does not run the benchmark itself.
+
+- CI has not run on GitHub: nothing is pushed. The same script passed in a clean Linux container.
+- No real agent program was started. The evals used sub-agents of the session that wrote this.
+- The container kit was built and run once by hand (planning on a read-only mount); the gate only lints it.
+
+## Cadence
+
+Run `maintenance` after a change to the check files or the harness adapters, and at least monthly. Run the evals and the mutation tests then too.

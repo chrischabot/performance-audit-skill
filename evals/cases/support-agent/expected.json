@@ -1,0 +1,25 @@
+{
+  "about": "LLM agent: a timestamp at the start of the system prompt defeats prompt caching on every turn, and read-only tool calls run one after another.",
+  "must_find": [
+    {
+      "what": "the changing prefix defeats prompt caching",
+      "file": "src/agent.ts",
+      "lines": [9, 17],
+      "checks": ["12.7", "9.7", "9.1"],
+      "min_severity": "medium"
+    },
+    {
+      "what": "independent tool calls run one after another",
+      "file": "src/agent.ts",
+      "lines": [18, 25],
+      "checks": ["6.7", "12.7"],
+      "min_severity": "medium"
+    }
+  ],
+  "must_not_flag": [
+    {
+      "what": "static tool list and a request with a timeout",
+      "file": "src/tools.ts"
+    }
+  ]
+}

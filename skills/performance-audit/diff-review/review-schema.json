@@ -8,14 +8,31 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["title", "severity", "confidence", "catalogue_id", "category", "file", "line", "evidence", "expected_gain", "risk"],
+        "required": [
+          "title",
+          "severity",
+          "confidence",
+          "catalogue_id",
+          "category",
+          "file",
+          "line",
+          "evidence",
+          "expected_gain",
+          "risk"
+        ],
         "properties": {
           "title": { "type": "string", "minLength": 1, "maxLength": 160 },
           "severity": { "type": "string", "enum": ["critical", "high", "medium", "low"] },
           "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
-          "catalogue_id": { "type": "string", "pattern": "^(?:1\\.(?:[1-9]|1[0-3])|2\\.(?:[1-9]|1[0-4])|3\\.(?:[1-9]|1[0-2])|4\\.(?:[1-9]|1[0-5])|5\\.[1-9]|6\\.(?:[1-9]|1[0-5])|7\\.(?:[1-9]|1[0-3])|8\\.(?:[1-9]|1[0-4])|9\\.(?:[1-9]|1[0-1])|10\\.(?:[1-9]|1[0-7])|11\\.(?:[1-9]|1[0-2])|12\\.[1-7]|13\\.[1-4]|14\\.[1-8])$" },
+          "catalogue_id": {
+            "type": "string",
+            "pattern": "^(?:1\\.(?:[1-9]|1[0-3])|2\\.(?:[1-9]|1[0-4])|3\\.(?:[1-9]|1[0-2])|4\\.(?:[1-9]|1[0-5])|5\\.[1-9]|6\\.(?:[1-9]|1[0-5])|7\\.(?:[1-9]|1[0-3])|8\\.(?:[1-9]|1[0-4])|9\\.(?:[1-9]|1[0-1])|10\\.(?:[1-9]|1[0-7])|11\\.(?:[1-9]|1[0-2])|12\\.[1-7]|13\\.[1-4]|14\\.[1-8])$"
+          },
           "category": { "type": "string", "minLength": 1, "maxLength": 120 },
-          "impact_tier": { "type": "string", "enum": ["tier-1-order-of-magnitude", "tier-2-multiple", "tier-3-large-percent", "tier-4-hot-proven-micro"] },
+          "impact_tier": {
+            "type": "string",
+            "enum": ["tier-1-order-of-magnitude", "tier-2-multiple", "tier-3-large-percent", "tier-4-hot-proven-micro"]
+          },
           "change": { "type": "string", "enum": ["introduced", "reopened", "amplified"] },
           "file": { "type": "string", "minLength": 1, "maxLength": 400 },
           "line": { "type": "integer", "minimum": 1 },

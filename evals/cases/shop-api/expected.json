@@ -1,0 +1,36 @@
+{
+  "about": "Node.js API: a query per order, a quadratic upload path and a cache that never evicts, next to three things that only look slow.",
+  "must_find": [
+    {
+      "what": "one query per order",
+      "file": "src/orders.js",
+      "lines": [5, 16],
+      "checks": ["10.1", "8.1", "6.7", "14.3"],
+      "min_severity": "high"
+    },
+    {
+      "what": "linear scan of the result for every uploaded row",
+      "file": "src/catalog.js",
+      "lines": [5, 12],
+      "checks": ["2.1", "2.2", "2.3", "3.1"],
+      "min_severity": "medium"
+    },
+    {
+      "what": "price cache without a bound over 3 million IDs",
+      "file": "src/pricing.js",
+      "lines": [5, 15],
+      "checks": ["9.3", "4.5", "3.2", "9.4"],
+      "min_severity": "medium"
+    }
+  ],
+  "must_not_flag": [
+    {
+      "what": "nested loop over nine fixed countries",
+      "file": "src/shipping.js"
+    },
+    {
+      "what": "synchronous read once at start-up",
+      "file": "src/config.js"
+    }
+  ]
+}

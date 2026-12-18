@@ -1,5 +1,5 @@
 # Part 6: Concurrency and Locking
-Signals: mutex, rwlock, lock, unlock, synchronized, atomic, compare_?and_?swap, threadpool, worker_?threads, chan, channel, async, await, promise, future, spawn, tokio, goroutine, waitgroup, errgroup, wg\.(?:add|done|wait), semaphore, condvar, notify_?all, notify_?one, spinlock, setTimeout, setInterval, event_?loop, promise\.all, join_all, asyncio\.gather, go\s+func
+Signals: mutex, rwlock, lock, unlock, synchronized, atomic, compare_?and_?swap, threadpool, worker_?threads, chan, channel, async, await, promise, future, spawn, tokio, goroutine, waitgroup, errgroup, wg\.(?:add|done|wait), semaphore, condvar, notify_?all, notify_?one, spinlock, setTimeout, setInterval, event_?loop, promise\.all, join_all, asyncio\.gather, go\s+func, completable_?future, executor_?service, task\.when_?all, thread_?pool_?executor
 Path signals: sync, lock, concur, async, worker, pool, queue, sched, actor, task, thread
 
 #### When to use this file
@@ -22,7 +22,7 @@ Signals: mutex, rwlock, lock, unlock, synchronized, critical, shard, atomic, cas
 A lock held for a long time, or acquired very frequently, serialises work that could run in parallel. Look for locks held across I/O, across awaits, across calls into unknown code, or across expensive computation; for one global lock protecting unrelated data; and for acquisition inside tight loops where a single acquisition around the loop, or none, would suffice.
 
 **[6.2] Lock granularity and reader-writer separation**
-Splitting one lock into several lets unrelated operations proceed together. Look for a single mutex around a large map that could be divided into independently locked shards, for read-dominated data guarded by an exclusive lock where a reader-writer lock or an atomically swapped immutable snapshot would let readers proceed without waiting, and for locks taken merely to read a value that could be an atomic.
+Splitting one lock into several lets unrelated operations proceed together. Look for a single mutex around a large map that could be divided into independently locked shards, for read-dominated data guarded by an exclusive lock where a reader-writer lock or an atomically swapped immutable snapshot would let readers proceed without waiting, and for locks taken merely to read a value that could be an atomic. A reader-writer lock is not a free win: every reader writes to the shared reader count, so for short, hot reads on many cores it can be slower than a plain mutex. Suggest it only where the read section is long. For short reads, suggest an atomically swapped snapshot (RCU, `ArcSwap`) or shards.
 
 **[6.3] Lock-free techniques and atomics**
 Atomic operations and compare-and-swap loops allow threads to coordinate without blocking, and read-copy-update lets readers proceed with no synchronisation at all. Look for simple counters, flags, and pointers protected by full mutexes, and for hot read paths over rarely changing data. These techniques are hard to get right, so each proposal should rest on measured contention and name the memory-reclamation scheme it relies on.

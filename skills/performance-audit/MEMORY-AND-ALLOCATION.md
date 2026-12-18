@@ -68,7 +68,7 @@ The general-purpose allocator may be a poor fit for a workload with many threads
 
 **[4.13] Memory mapping, page cache and huge pages**
 Signals: mmap, memmap, page_cache, hugepage, tlb, madvise, large_file
-Mapping a file into memory lets the operating system page it in on demand and share it between processes, and huge pages reduce translation-buffer misses for large heaps. Look for large read-mostly files loaded by copying into the heap, for the same file cached both by the application and by the operating system's page cache, and for high translation-buffer miss counts in programs with very large working sets.
+Mapping a file into memory lets the operating system page it in on demand and share it between processes, and huge pages reduce translation-buffer misses for large heaps. Look for large read-mostly files loaded by copying into the heap, for the same file cached both by the application and by the operating system's page cache, and for high translation-buffer miss counts in programs with very large working sets. A mapping has its own costs, which belong in `risk`: access after another process truncates the file, or a disk error, raises `SIGBUS`; a page that is not in memory blocks the thread at a plain memory read, which stalls an event loop or an async worker; and unmapping interrupts the other cores that run the process.
 
 **[4.14] Copy-on-write**
 Signals: cow, copy_on_write, clone, snapshot, fork, config, arc_make_mut

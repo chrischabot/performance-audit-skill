@@ -10,8 +10,9 @@ performance-diff-review:
     GIT_DEPTH: "0"
     SKILL_SHA: "REPLACE_WITH_PINNED_40_CHAR_COMMIT_SHA"
     CLAUDE_CODE_VERSION: "REPLACE_WITH_PINNED_VERSION"
+    REVIEW_MODEL: "claude-sonnet-4-5"
   script:
-    - mkdir -p /tmp/performance-audit-skill /tmp/perf-diff
+    - mkdir -p /tmp/performance-audit-skill /tmp/perf-diff/review /tmp/perf-diff/check
     - git -C /tmp/performance-audit-skill init
     - git -C /tmp/performance-audit-skill remote add origin https://github.com/chrischabot/performance-audit-skill.git
     - git -C /tmp/performance-audit-skill fetch --depth 1 origin "$SKILL_SHA"
@@ -21,39 +22,45 @@ performance-diff-review:
       SKILL=/tmp/performance-audit-skill/skills/performance-audit
       set +e
       node "$SKILL/diff-review/build-packet.cjs" \
-        --repo . --out /tmp/perf-diff/packet.md --meta /tmp/perf-diff/meta.json
+        --repo . --out /tmp/perf-diff/review/packet.md --meta /tmp/perf-diff/meta.json
       code=$?
       set -e
       if [ "$code" -eq 10 ]; then echo "Nothing reviewable changed"; exit 0; fi
       if [ "$code" -ne 0 ]; then exit "$code"; fi
     - |
-      # Pass packet via stdin to avoid argv length limits on large diffs.
-      claude -p - --tools Read,Grep,Glob --permission-mode dontAsk --output-format json < /tmp/perf-diff/packet.md > /tmp/perf-diff/reply.json
+      # run-agents.cjs applies the read-only limits of DELEGATION.md: an empty working directory, no shell, no MCP
+      # server, no network. The change under review is untrusted, so do not call the agent CLI directly.
+      # Without a reply it exits 3. The gate then reports "Not completed" and fails the job.
+      node /tmp/performance-audit-skill/skills/performance-audit/delegate/run-agents.cjs --harness claude --yes \
+        --packets /tmp/perf-diff/review --replies /tmp/perf-diff/replies \
+        --repo . --marker "=== CHANGE DATA ===" --model "$REVIEW_MODEL" || [ "$?" -eq 3 ]
     - |
       SKILL=/tmp/performance-audit-skill/skills/performance-audit
       set +e
       node "$SKILL/diff-review/gate.cjs" \
-        --input /tmp/perf-diff/reply.json \
+        --input /tmp/perf-diff/replies/packet.txt \
         --meta /tmp/perf-diff/meta.json \
         --repo . \
         --fail-on high \
         --min-confidence medium \
-        --packet /tmp/perf-diff/packet.md \
-        --check-packet /tmp/perf-diff/check.md \
+        --packet /tmp/perf-diff/review/packet.md \
+        --check-packet /tmp/perf-diff/check/check.md \
         --markdown perf-comment.md \
         --codequality gl-perf-codequality.json \
         --json perf-result.json
       code=$?
       set -e
       if [ "$code" -eq 3 ]; then
-        claude -p - --tools Read,Grep,Glob --permission-mode dontAsk --output-format json < /tmp/perf-diff/check.md > /tmp/perf-diff/verdicts.json
+        node "$SKILL/delegate/run-agents.cjs" --harness claude --yes \
+          --packets /tmp/perf-diff/check --replies /tmp/perf-diff/verdicts \
+          --repo . --marker "=== FINDINGS TO CHECK ===" --model "$REVIEW_MODEL" || [ "$?" -eq 3 ]
         node "$SKILL/diff-review/gate.cjs" \
-          --input /tmp/perf-diff/reply.json \
+          --input /tmp/perf-diff/replies/packet.txt \
           --meta /tmp/perf-diff/meta.json \
           --repo . \
           --fail-on high \
           --min-confidence medium \
-          --verdicts /tmp/perf-diff/verdicts.json \
+          --verdicts /tmp/perf-diff/verdicts/check.txt \
           --markdown perf-comment.md \
           --codequality gl-perf-codequality.json \
           --json perf-result.json

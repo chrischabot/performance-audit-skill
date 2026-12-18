@@ -1,0 +1,25 @@
+{
+  "about": "Go worker: one goroutine per URL with no limit, and a new HTTP client without a timeout for each. The lock around file I/O runs a few times an hour.",
+  "must_find": [
+    {
+      "what": "up to 200,000 goroutines at once",
+      "file": "internal/fetch/fetch.go",
+      "lines": [22, 34],
+      "checks": ["6.8", "11.1", "6.5"],
+      "min_severity": "high"
+    },
+    {
+      "what": "a new client and transport for each request, without a timeout",
+      "file": "internal/fetch/fetch.go",
+      "lines": [36, 45],
+      "checks": ["8.2", "8.8", "13.3", "8.11"],
+      "min_severity": "medium"
+    }
+  ],
+  "must_not_flag": [
+    {
+      "what": "file write under a lock, a few times an hour",
+      "file": "internal/stats/stats.go"
+    }
+  ]
+}

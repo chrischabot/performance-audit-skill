@@ -35,10 +35,11 @@ performance-unit-audit:
       plan_code=$?
       set -e
       if [ "$plan_code" -ne 0 ] && [ "$plan_code" -ne 10 ]; then exit "$plan_code"; fi
+      # Exit 3 of run-agents.cjs means that some prompts have no reply. The merge names them in the report.
       if [ "$plan_code" -eq 0 ]; then
         node "$SKILL/delegate/run-agents.cjs" --harness claude --yes \
           --packets "$OUT/plan/packets" --replies "$OUT/results" \
-          --repo . --marker "=== REVIEW DATA ===" --model "$AUDIT_MODEL" --parallel 4
+          --repo . --marker "=== REVIEW DATA ===" --model "$AUDIT_MODEL" --parallel 4 || [ "$?" -eq 3 ]
       fi
       set +e
       node "$SKILL/unit-review/merge-units.cjs" \
@@ -51,7 +52,7 @@ performance-unit-audit:
       if [ -d "$OUT/check-packets" ] && [ -n "$(ls -A "$OUT/check-packets" 2>/dev/null)" ]; then
         node "$SKILL/delegate/run-agents.cjs" --harness claude --yes \
           --packets "$OUT/check-packets" --replies "$OUT/check-results" \
-          --repo . --marker "=== FINDINGS TO CHECK ===" --model "$AUDIT_MODEL" --parallel 4
+          --repo . --marker "=== FINDINGS TO CHECK ===" --model "$AUDIT_MODEL" --parallel 4 || [ "$?" -eq 3 ]
         set +e
         node "$SKILL/unit-review/merge-units.cjs" \
           --plan "$OUT/plan/plan.json" --results "$OUT/results" \
@@ -65,7 +66,7 @@ performance-unit-audit:
       node "$SKILL/unit-review/final-report.cjs" --out "$OUT" --repo .
       final_code=$?
       set -e
-      cp -r "$OUT/report" "$OUT/FINAL-REPORT.md" "$OUT/final.json" "$OUT/baseline.json" perf-audit-report/
+      cp -R "$OUT/report" "$OUT/FINAL-REPORT.md" "$OUT/final.json" "$OUT/baseline.json" perf-audit-report/
       mkdir -p .perf-baseline && cp "$OUT/baseline.json" .perf-baseline/baseline.json
       if [ "$final_code" -ne 0 ] && [ "$final_code" -ne 3 ]; then exit "$final_code"; fi
   artifacts:

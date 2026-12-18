@@ -15,13 +15,13 @@ Reach for this file **only for code that is CPU-bound and already proven hot** (
 ```
 
 ## Cache, branching, and data-level performance classes
-Signals: loop, array, stride, matrix, node, pointer, linked, counter, atomic, atomicu, shared, thread, branch, variant, enum, match, simd, vectoriz*, checksum, crc, byte, scan, parse, ring, ring_buffer, modulo, head, tail, capacity, align, alignas, cache_line, padding, struct, volatile, uint32, uint64, size_t
+Signals: loop, array, stride, matrix, node, pointer, linked, counter, atomic, atomicu*, shared, thread, branch, variant, enum, match, simd, vectoriz*, checksum, crc, byte, scan, parse, ring, ring_buffer, modulo, head, tail, capacity, align, alignas, cache_line, padding, struct, volatile, uint32, uint64, size_t
 
 **[5.1] Cache locality**
 A main-memory access that misses the processor caches costs on the order of a hundred times more than one that hits, so the arrangement of data often matters more than the instruction count. Look for hot loops that chase pointers through linked nodes or boxed objects, for traversal orders that jump across memory (column-wise iteration over row-major data), and for hot fields separated by cold ones within large records.
 
 **[5.2] False sharing**
-When two threads write to different variables that happen to occupy the same cache line (typically 64 bytes), the line is passed back and forth between cores and both threads slow markedly. Look for per-thread counters or state held in adjacent array slots or adjacent struct fields, and for scaling that worsens as threads are added without any visible lock. Padding or alignment to the cache-line size removes it.
+When two threads write to different variables that happen to occupy the same cache line (64 bytes on most x86-64, 128 on Apple silicon), the line is passed back and forth between cores and both threads slow markedly. Look for per-thread counters or state held in adjacent array slots or adjacent struct fields, and for scaling that worsens as threads are added without any visible lock. Padding or alignment removes it. Use 128 bytes, not 64: Intel processors also fetch lines in adjacent pairs, and `CachePadded` of crossbeam uses 128 on x86-64 and aarch64 for this reason.
 
 **[5.3] Branch prediction**
 Modern processors guess the outcome of each branch, and a wrong guess costs a pipeline flush. Look, in hot loops only, for branches whose outcome depends on effectively random data, for type or variant checks inside loops over mixed collections that could be partitioned beforehand, and for error checks that could be hoisted out of the loop or expressed without a branch.

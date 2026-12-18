@@ -22,7 +22,7 @@ These are NOT reasons to drop:
 
 - A `TODO`, `FIXME`, comment, or issue calling the bottleneck known or accepted. Report it and record the reference in `tracked`.
 - A deciding scale, schema, or deployment fact that is outside your reading budget or repository. Record it as an `open` item, an `unresolved` candidate, or a conditional finding (`holds_if`) as your instructions specify.
-- A performance default of a framework, ORM, runtime, or build tool (such as `Cargo.toml` default `lto = false`, Prisma foreign keys without `@@index`, Django `CONN_MAX_AGE = 0`, or nginx `proxy_http_version 1.0`). Cite the configuration file (or absence of override) and the framework default in `evidence` and `path`.
+- A performance default of a framework, ORM, runtime, or build tool (such as `Cargo.toml` default `lto = false`, Prisma foreign keys without `@@index`, Django `CONN_MAX_AGE = 0`, or nginx `gzip off`). Cite the configuration file (or absence of override) and the framework default in `evidence` and `path`.
 
 Record dropped candidates where your output supports it (in `notes` for unit reviewers; as `no-defect` with `evidence` in cross-unit passes) so the second check can audit your reasoning.
 

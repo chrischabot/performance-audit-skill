@@ -22,6 +22,7 @@ jobs:
       SKILL_SHA: "REPLACE_WITH_PINNED_40_CHAR_COMMIT_SHA"
       # Replace with a pinned version of your chosen read-only agent CLI.
       CLAUDE_CODE_VERSION: "REPLACE_WITH_PINNED_VERSION"
+      REVIEW_MODEL: "claude-sonnet-4-5"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,13 +47,13 @@ jobs:
       - name: Build performance diff review packet
         id: packet
         run: |
-          mkdir -p /tmp/perf-diff
+          mkdir -p /tmp/perf-diff/review /tmp/perf-diff/check
           set +e
           node /tmp/performance-audit-skill/skills/performance-audit/diff-review/build-packet.cjs \
             --repo . \
             --base "origin/${GITHUB_BASE_REF}" \
             --head HEAD \
-            --out /tmp/perf-diff/packet.md \
+            --out /tmp/perf-diff/review/packet.md \
             --meta /tmp/perf-diff/meta.json
           code=$?
           set -e
@@ -64,11 +65,12 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
-          # Pass the packet on stdin so large diffs never hit Linux MAX_ARG_STRLEN limits.
-          claude -p - \
-            --tools Read,Grep,Glob \
-            --permission-mode dontAsk \
-            --output-format json < /tmp/perf-diff/packet.md > /tmp/perf-diff/reply.json
+          # run-agents.cjs applies the read-only limits of DELEGATION.md: an empty working directory, no shell, no MCP
+          # server, no network. The change under review is untrusted, so do not call the agent CLI directly.
+          # Without a reply it exits 3. The gate then reports "Not completed" and fails the job.
+          node /tmp/performance-audit-skill/skills/performance-audit/delegate/run-agents.cjs --harness claude --yes \
+            --packets /tmp/perf-diff/review --replies /tmp/perf-diff/replies \
+            --repo . --marker "=== CHANGE DATA ===" --model "$REVIEW_MODEL" || [ "$?" -eq 3 ]
 
       - name: Gate and optional second check
         id: gate
@@ -79,13 +81,13 @@ jobs:
           SKILL=/tmp/performance-audit-skill/skills/performance-audit
           set +e
           node "$SKILL/diff-review/gate.cjs" \
-            --input /tmp/perf-diff/reply.json \
+            --input /tmp/perf-diff/replies/packet.txt \
             --meta /tmp/perf-diff/meta.json \
             --repo . \
             --fail-on high \
             --min-confidence medium \
-            --packet /tmp/perf-diff/packet.md \
-            --check-packet /tmp/perf-diff/check.md \
+            --packet /tmp/perf-diff/review/packet.md \
+            --check-packet /tmp/perf-diff/check/check.md \
             --markdown /tmp/perf-diff/comment.md \
             --sarif /tmp/perf-diff/perf-diff.sarif \
             --json /tmp/perf-diff/result.json \
@@ -93,18 +95,17 @@ jobs:
           code=$?
           set -e
           if [ "$code" -eq 3 ]; then
-            claude -p - \
-              --tools Read,Grep,Glob \
-              --permission-mode dontAsk \
-              --output-format json < /tmp/perf-diff/check.md > /tmp/perf-diff/verdicts.json
+            node "$SKILL/delegate/run-agents.cjs" --harness claude --yes \
+              --packets /tmp/perf-diff/check --replies /tmp/perf-diff/verdicts \
+              --repo . --marker "=== FINDINGS TO CHECK ===" --model "$REVIEW_MODEL" || [ "$?" -eq 3 ]
             set +e
             node "$SKILL/diff-review/gate.cjs" \
-              --input /tmp/perf-diff/reply.json \
+              --input /tmp/perf-diff/replies/packet.txt \
               --meta /tmp/perf-diff/meta.json \
               --repo . \
               --fail-on high \
               --min-confidence medium \
-              --verdicts /tmp/perf-diff/verdicts.json \
+              --verdicts /tmp/perf-diff/verdicts/check.txt \
               --markdown /tmp/perf-diff/comment.md \
               --sarif /tmp/perf-diff/perf-diff.sarif \
               --json /tmp/perf-diff/result.json \
@@ -113,9 +114,12 @@ jobs:
             set -e
           fi
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          # hashFiles() cannot see files outside the workspace, so the later steps read these outputs.
+          if [ -s /tmp/perf-diff/comment.md ]; then echo "comment=true" >> "$GITHUB_OUTPUT"; fi
+          if [ -s /tmp/perf-diff/perf-diff.sarif ]; then echo "sarif=true" >> "$GITHUB_OUTPUT"; fi
 
       - name: Post PR comment
-        if: always() && steps.packet.outputs.exit_code == '0' && hashFiles('/tmp/perf-diff/comment.md') != ''
+        if: always() && steps.gate.outputs.comment == 'true'
         uses: actions/github-script@v7
         with:
           script: |
@@ -129,7 +133,7 @@ jobs:
             });
 
       - name: Upload SARIF
-        if: always() && steps.packet.outputs.exit_code == '0' && hashFiles('/tmp/perf-diff/perf-diff.sarif') != ''
+        if: always() && steps.gate.outputs.sarif == 'true'
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: /tmp/perf-diff/perf-diff.sarif
@@ -144,4 +148,6 @@ jobs:
 
       - name: Enforce gate exit status
         if: steps.packet.outputs.exit_code == '0'
-        run: exit "${{ steps.gate.outputs.exit_code }}"
+        env:
+          GATE_STATUS: ${{ steps.gate.outputs.exit_code }}
+        run: exit "$GATE_STATUS"

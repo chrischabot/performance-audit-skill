@@ -4,7 +4,7 @@
 
 The unit review inspected small groups of files with a limited cross-file budget. That misses bottlenecks that span two or more units (a loop in unit A calling a query/allocating helper in unit B, duplicate parsing/validation across middleware and handler, missing cache invalidation in a separate write module, or unknown caller scale). You have the whole repository in reach:
 
-1. Resolve every open item in your packet (`L-`, `O-`, `F-`/`P-`, `I-`, `H-`, `N-`).
+1. Resolve every open item in your packet (`L-`, `O-`, `P-`, `I-`, `N-`).
 2. Group findings from different units that share one root cause and one fix.
 3. Follow hot data and request flows across units to report bottlenecks no single unit could see.
 
@@ -22,9 +22,8 @@ Under `Items of this packet`, resolve every item:
 
 - **Lead (`L-...`):** a unit reviewer flagged a helper, query, lock, or caller in another file. Read that file and resolve the question.
 - **Open condition (`O-...`):** a unit reviewer held back a candidate pending one deciding fact (input scale, caller frequency, index in schema, pool config). Check the repository to settle it.
-- **Medium/low-confidence finding (`P-...`):** read the inferred step (caller loop, index definition, batch wrapper, framework config) to confirm or refute it.
+- **Undecided finding (`P-...`):** its reviewer inferred a step, its second check was `unclear` (`second_check` says why), or it depends on a condition (`holds_if`). Read that step or fact (caller loop, index definition, batch wrapper, framework config) to confirm or refute it.
 - **Stated performance invariant / budget (`I-...`):** a project document states a latency, memory, query-count, bundle-size, or non-blocking guarantee. Check every code path covered by that guarantee; a violating path becomes a finding with the `I-` id in `sources`.
-- **History item (`H-...`):** a past commit fixed a performance bottleneck. Search for the same root cause in siblings or incomplete coverage of that fix.
 - **Note (`N-...`):** resolve any dropped candidate whose drop reason was an unread fact outside the unit (do not re-open candidates dropped on a cited line).
 
 Verdicts:
@@ -63,7 +62,7 @@ Report confirmed cross-unit bottlenecks with complete `file:line` paths. {{OPEN_
 ```json
 {
   "resolutions": [
-    {"id": "L-003 | O-002 | P-0a1b2c3d4e | I-004 | H-001 | N-u017 | C-1", "claim": "for a note or new candidate: the candidate", "verdict": "defect | no-defect | unresolved",
+    {"id": "L-003 | O-002 | P-0a1b2c3d4e | I-004 | N-u017 | C-1", "claim": "for a note or new candidate: the candidate", "verdict": "defect | no-defect | unresolved",
      "reason": "one or two sentences: the deciding fact", "evidence": "file:line of the code that decides", "decides": "for unresolved: exact fact and how to verify it",
      "finding": "for defect: title of the finding in findings"}
   ],

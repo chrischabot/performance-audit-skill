@@ -33,7 +33,7 @@ For a change, focus your budget on the hot paths and workloads touched by the di
    - **Removed/weakened safeguard:** did the deleted lines enforce a limit, batching, cache, invalidation, index, timeout, concurrency cap, early exit, or streaming path?
    - **Loops and collections:** new loops, `reduce`/spreads, `includes`/`indexOf` inside loops, repeated sorting, full-collection scans, or unbounded arrays/maps/queues (`Parts 2, 3, 4`).
    - **Queries, I/O, network, and caching:** new DB queries inside loops, `SELECT *`, `OFFSET` pagination, `COUNT(*)`, missing indexes, locks/transactions across I/O, synchronous file/subprocess calls on async paths, missing timeouts/pooling, or writes missing cache invalidation (`Parts 6, 7, 8, 9, 10, 11`).
-   - **Runtime, frontend, LLM, and build/startup:** V8 deopts, Rust hot clones/blocking mutex across `.await`, Workers/DO single-instance bottlenecks, React layout thrash/unvirtualised large lists, volatile LLM prompt prefixes or sequential tool calls, eager top-level imports, or heavy new dependencies (`Parts 12, 13, 14`).
+   - **Runtime, frontend, LLM, and build/startup:** V8 deopts, Rust hot clones/async mutex held across I/O, Workers/DO single-instance bottlenecks, React layout thrash/unvirtualised large lists, volatile LLM prompt prefixes or sequential tool calls, eager top-level imports, or heavy new dependencies (`Parts 12, 13, 14`).
    Apply `Performance classes`, and `Companion performance classes` and `Framework performance defaults` when present in the packet.
 3. Confirm with read/search tools before reporting. Read enclosing functions at head, called helpers, callers, schemas/migrations, and build configs. {{BUDGET_RULE}}
 4. Try to disprove every candidate: drop it if an existing bound/cache/index/mitigation covers it, if input size is a tiny constant or path is cold (Amdahl's law), if it is Part 5 micro-tuning without hot-path proof, if `Not wanted` covers it (except `critical` or `high`-confidence `high`), or if the code is non-shipped test/example code.
@@ -52,6 +52,7 @@ If `Known findings` appears in the change data, compare each candidate's root ca
 {{DIFF_SEVERITY}}
 {{CONFIDENCE}}
 - Every step in `path` must reference line numbers at head.
+- When a fact outside this repository decides a finding (the size of a production table, an index that no migration shows), name that fact in `holds_if` and set confidence to `medium` at most. This output has no list of open items, so this is where the `Candidate rules` send such a fact.
 
 ## Output
 
@@ -63,7 +64,6 @@ If `Known findings` appears in the change data, compare each candidate's root ca
     {{FINDING {
       "file": "path at head",
       "tracked": null,
-      "holds_if": null,
       "sources": null,
       "change": "introduced | reopened | amplified",
       "profile_refs": ["HP1", "B1"],

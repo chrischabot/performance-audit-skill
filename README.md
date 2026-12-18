@@ -73,9 +73,9 @@ The saved `baseline.json` feeds both **diff review** (PRs only report regression
 
 Apply mode runs **only when you explicitly ask for edits**:
 
-1. `apply/plan-apply.cjs` verifies a clean working tree and matching commit, filters `final.json` (or `findings.json`) to confirmed findings, ranks verified critical hazards first followed by Amdahl leverage tier then severity, keeps multi-file root-cause groups together, excludes Part 5 hardware micro-optimisations (except compiler/build config `5.8`) unless `--include-tier4` is passed, and defers conditional `holds_if` findings unless `--include-conditional` is passed.
+1. `apply/plan-apply.cjs` verifies a clean working tree and matching commit, filters `final.json` (or `findings.json`) to confirmed findings, ranks them by verified severity and then by leverage tier, keeps multi-file root-cause groups together, excludes Part 5 hardware micro-optimisations (except compiler/build config `5.8`) unless `--include-tier4` is passed, and defers conditional `holds_if` findings unless `--include-conditional` is passed.
 2. For each batch sequentially, `apply/snapshot.cjs --action save` snapshots the working tree before editing, the agent captures a reproducible baseline, implements the smallest clean fix, runs real tests/type-checks/lint, re-measures with the exact same benchmark (or hazard reproduction test), **keeps** only proven wins (`--action patch`), **reverts** non-wins safely via `--action restore` without touching earlier kept batches, and adds a regression guard.
-3. `apply/record-apply.cjs` validates every batch result — enforcing exact batch/finding IDs, real test commands, matching before/after commands and metrics, numeric directional improvement (or `hazard-test` proof), and verified disk changes — and writes `apply-log.json` and `APPLY-REPORT.md`.
+3. `apply/record-apply.cjs` checks every result. The agent reports raw benchmark samples, and the script computes the change: a batch is kept only when a rank test puts it above noise (p < 0.01, median moved at least 2%), no side metric such as memory or p99 got worse, a real test command passed, and the recorded patch matches the files listed. It writes `apply-log.json` and `APPLY-REPORT.md`, with a one-line undo for each kept batch.
 
 For isolated runs (especially deep profiling or Apply-mode benchmarks), see [`containers/README.md`](containers/README.md).
 
@@ -159,13 +159,16 @@ node "$SKILL/apply/plan-apply.cjs" --findings "$OUT/final.json" --repo . --out "
 node "$SKILL/apply/record-apply.cjs" --plan "$OUT/apply/apply-plan.json" --results "$OUT/apply/results" --out "$OUT/apply" --repo .
 ```
 
-### Testing
+### Working on the skill itself
 
-Run the zero-dependency test suite:
+The skill has no dependencies. The tools that check it do, and need Node.js 22.12 or later:
 
 ```bash
-./scripts/test
+npm ci
+sh scripts/ready.sh
 ```
+
+`node scripts/verify-app.cjs --out /tmp/journey` runs every workflow on a small sample repository and leaves the reports there, which is also the quickest way to see what the skill produces. [`docs/feature-map.md`](docs/feature-map.md) lists what is covered and how, and [`evals/`](evals/README.md) measures how well the review prompts find planted bottlenecks.
 
 ## License
 

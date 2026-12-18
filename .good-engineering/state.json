@@ -1,0 +1,269 @@
+{
+  "baselines": {
+    "agent_prose_total_lines": 21,
+    "comment_lines": 2568,
+    "oversized_module_count": 0,
+    "todo_count": 0,
+    "type_escape_total": 0,
+    "unsolicited_root_markdown_count": 0
+  },
+  "controls": {
+    "formal.model-checking": {
+      "evidence": "",
+      "pillar": "formal_methods",
+      "reason": "Batches run one at a time in one process, so there is no interleaving to explore. The one risky state machine, snapshot save and restore, is compared with a model by tests/property/snapshot-restore.model.test.cjs",
+      "status": "na",
+      "title": "Model checking (TLA+, Quint, Alloy)"
+    },
+    "formal.proofs-smt": {
+      "evidence": "",
+      "pillar": "formal_methods",
+      "reason": "The only algorithmic kernel is the rank test, which is checked against published tables and exhaustive counting",
+      "status": "na",
+      "title": "Proof assistants, code verifiers, or SMT solvers"
+    },
+    "formal.statecharts": {
+      "evidence": "path:skills/performance-audit/APPLY-OPTIMIZATIONS.md",
+      "manual_override": true,
+      "pillar": "formal_methods",
+      "reason": "The states of an optimisation batch, from planned to kept or reverted, as a Mermaid state diagram that the agent and the user both read",
+      "status": "active",
+      "title": "User-facing statechart visualizations"
+    },
+    "judgment.minimal-prose": {
+      "evidence": "21 lines of agent prose",
+      "pillar": "agent_judgment",
+      "reason": "",
+      "status": "active",
+      "title": "Concise, non-duplicative agent instructions"
+    },
+    "judgment.promotion-loop": {
+      "evidence": "Custom lint rules integrated with CI",
+      "pillar": "agent_judgment",
+      "reason": "",
+      "status": "active",
+      "title": "Process for promoting recurring issues into checks"
+    },
+    "loop.ci-gates": {
+      "evidence": "1 CI workflow file(s)",
+      "pillar": "feedback_loop",
+      "reason": "",
+      "status": "active",
+      "title": "CI required checks mirroring local gate"
+    },
+    "loop.evals": {
+      "evidence": "path:evals/README.md",
+      "manual_override": true,
+      "pillar": "feedback_loop",
+      "reason": "Five repositories with planted bottlenecks and decoys, graded by a script. Costs tokens, so it runs on request",
+      "status": "active",
+      "title": "Evals for prompts, skills, rules, or AI features"
+    },
+    "loop.fast-incremental": {
+      "evidence": "Affected/incremental or anti-flake test tooling detected",
+      "pillar": "feedback_loop",
+      "reason": "",
+      "status": "active",
+      "title": "Fast incremental / affected test loop & flake checks"
+    },
+    "loop.hermetic-env": {
+      "evidence": "Pinned toolchain and lockfile detected",
+      "pillar": "feedback_loop",
+      "reason": "",
+      "status": "active",
+      "title": "Pinned toolchain, lockfiles, and reproducible environment"
+    },
+    "loop.unified-gate": {
+      "evidence": "Unified local verification command detected",
+      "pillar": "feedback_loop",
+      "reason": "",
+      "status": "active",
+      "title": "Single local verification gate command"
+    },
+    "runtime.assertions": {
+      "evidence": "path:skills/performance-audit/lib/finding-rules.cjs",
+      "manual_override": true,
+      "pillar": "runtime",
+      "reason": "Every model reply passes normaliseFinding or readVerdicts before use; property tests show that no input makes them throw anything but OutputError",
+      "status": "active",
+      "title": "Runtime boundary schemas & invariant assertions"
+    },
+    "runtime.driver-cli": {
+      "evidence": "App driver / automation tooling detected",
+      "pillar": "runtime",
+      "reason": "",
+      "status": "active",
+      "title": "Reusable app driver CLI & verification artifacts"
+    },
+    "runtime.feature-map": {
+      "evidence": "Feature map detected",
+      "pillar": "runtime",
+      "reason": "",
+      "status": "active",
+      "title": "User-facing feature map"
+    },
+    "runtime.observability-release": {
+      "evidence": "",
+      "pillar": "runtime",
+      "reason": "Users copy the source folder; there is no deployed service to observe or release in stages",
+      "status": "na",
+      "title": "Observability, feature flags, or canary/release safety"
+    },
+    "runtime.simulation-replay": {
+      "evidence": "path:tests/integration/agent-faults.simulation.test.cjs",
+      "manual_override": true,
+      "pillar": "runtime",
+      "reason": "Fault injection for the agent runner: crash, signal, hang with a child process, held output, cut-off reply, refusal, noise, forbidden tool. The event streams are written by hand, not recorded from real sessions",
+      "status": "active",
+      "title": "Deterministic simulation testing or record/replay"
+    },
+    "shape.codemods": {
+      "evidence": "",
+      "pillar": "codebase_shape",
+      "reason": "One package of about 9,000 lines without a published API: no migration recurs. The module split of this init used a throwaway acorn script",
+      "status": "na",
+      "title": "AST-based codemods for migrations"
+    },
+    "shape.comment-policy": {
+      "evidence": "path:scripts/lint/shape.cjs",
+      "manual_override": true,
+      "pillar": "codebase_shape",
+      "reason": "Most comment lines are JSDoc types, which tsc checks: that is why the ratio is above the scanner's limit. shape.cjs rejects TODO markers and stray Markdown, text.cjs rejects origin-story wording",
+      "status": "active",
+      "title": "Comment & unsolicited-markdown discipline"
+    },
+    "shape.module-boundaries": {
+      "evidence": "path:.dependency-cruiser.cjs",
+      "manual_override": true,
+      "pillar": "codebase_shape",
+      "reason": "Three layers under skills/performance-audit: lib, the check selectors, the workflows. The import rules forbid cycles, upward imports and imports between workflows",
+      "status": "active",
+      "title": "Explicit directory & module boundary layout"
+    },
+    "shape.module-size": {
+      "evidence": "No source modules exceed 800 lines",
+      "pillar": "codebase_shape",
+      "reason": "",
+      "status": "active",
+      "title": "Module size discipline / ratchet"
+    },
+    "shape.strict-types": {
+      "evidence": "Compiler/type strictness detected",
+      "pillar": "codebase_shape",
+      "reason": "",
+      "status": "active",
+      "title": "Strict typing / illegal states unrepresentable"
+    },
+    "static.dead-code": {
+      "evidence": "Dead-code detection detected",
+      "pillar": "static_analysis",
+      "reason": "",
+      "status": "active",
+      "title": "Dead code & unused-export detection"
+    },
+    "static.formatter": {
+      "evidence": "Formatter detected",
+      "pillar": "static_analysis",
+      "reason": "",
+      "status": "active",
+      "title": "Deterministic automated formatter"
+    },
+    "static.import-boundaries": {
+      "evidence": "Import/dependency boundary enforcement detected",
+      "pillar": "static_analysis",
+      "reason": "",
+      "status": "active",
+      "title": "Enforced import-boundary / dependency graph"
+    },
+    "static.linter": {
+      "evidence": "Linter detected (with custom rules)",
+      "pillar": "static_analysis",
+      "reason": "",
+      "status": "active",
+      "title": "Linter & custom rules with remediation messages"
+    },
+    "static.security-guards": {
+      "evidence": "Security/secret/license guard detected",
+      "pillar": "static_analysis",
+      "reason": "",
+      "status": "active",
+      "title": "Secret scanning, SAST, or license/supply-chain checks"
+    },
+    "static.typecheck": {
+      "evidence": "Type checking detected",
+      "pillar": "static_analysis",
+      "reason": "",
+      "status": "active",
+      "title": "Automated strict type checking"
+    },
+    "test.benchmarks": {
+      "evidence": "Benchmarks detected",
+      "pillar": "testing",
+      "reason": "",
+      "status": "active",
+      "title": "Automated performance / benchmark regression checks"
+    },
+    "test.contracts-model": {
+      "evidence": "Contract/model/differential tests detected",
+      "pillar": "testing",
+      "reason": "",
+      "status": "active",
+      "title": "Contract, model-based, or differential tests"
+    },
+    "test.integration-e2e": {
+      "evidence": "16 integration/e2e test file(s)",
+      "pillar": "testing",
+      "reason": "",
+      "status": "active",
+      "title": "Behavior-first integration & end-to-end tests"
+    },
+    "test.mutation": {
+      "evidence": "cmd:npm run mutation",
+      "manual_override": true,
+      "pillar": "testing",
+      "reason": "Stryker on the six modules that parse, judge and print untrusted text or measurements; the run fails under 80%. It takes about 4 minutes, so it is not part of the gate",
+      "status": "active",
+      "title": "Mutation testing on core logic"
+    },
+    "test.property-fuzz": {
+      "evidence": "Property-based testing or fuzzing detected",
+      "pillar": "testing",
+      "reason": "",
+      "status": "active",
+      "title": "Property-based testing or fuzzing"
+    },
+    "test.snapshots": {
+      "evidence": "6 snapshot/golden file(s)",
+      "pillar": "testing",
+      "reason": "",
+      "status": "active",
+      "title": "Snapshot / expect / golden tests"
+    }
+  },
+  "initialized_at": "2026-12-18T07:35:53Z",
+  "last_commit": "69319c7c1356915a4de2528d142545e013ecb777",
+  "schema_version": 1,
+  "stack": {
+    "ci_files": [
+      ".github/workflows/ci.yml"
+    ],
+    "integration_e2e_file_count": 16,
+    "languages": {
+      "go": 3,
+      "javascript": 86,
+      "python": 7,
+      "rust": 1,
+      "typescript": 4
+    },
+    "monorepo_tools": [],
+    "package_managers": [
+      "npm"
+    ],
+    "snapshot_file_count": 6,
+    "surfaces": [
+      "library"
+    ],
+    "test_file_count": 29
+  },
+  "updated_at": "2026-12-18T07:35:54Z"
+}

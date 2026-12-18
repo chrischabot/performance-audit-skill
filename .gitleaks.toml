@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Installed packages are not ours; their lockfile hashes are checked by npm ci."
+paths = ['''^node_modules/''', '''^\.git/''']

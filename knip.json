@@ -1,0 +1,12 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "skills/performance-audit/*.cjs",
+    "skills/performance-audit/{apply,delegate,diff-review,unit-review}/*.cjs",
+    "scripts/**/*.cjs",
+    "tests/**/*.test.cjs",
+    "tests/fixtures/stub-reviewer.cjs"
+  ],
+  "project": ["skills/**/*.cjs", "scripts/**/*.cjs", "tests/**/*.cjs"],
+  "ignore": ["tests/lint/fixtures/**"]
+}

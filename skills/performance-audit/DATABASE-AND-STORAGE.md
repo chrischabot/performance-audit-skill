@@ -1,6 +1,7 @@
 # Part 10: Database and Storage
-Signals: sql, select, insert, update, delete, join, where, order_?by, group_?by, limit, offset, count, index, create_?index, find_?many, find_?one, find_?first, find_?unique, insert_?many, update_?many, select_?related, prefetch_?related, objects\.all, objects\.filter, migration, schema, prisma, drizzle, sequelize, typeorm, knex, sqlalchemy, django, activerecord, gorm, sqlx, diesel, rusqlite, postgres, mysql, sqlite, mongo, dynamo, clickhouse, transaction, begin, commit, isolation, replica, partition, shard, materialized, vacuum, tombstone, cursor, dataloader, query
-Path signals: db, database, sql, query, repo, repository, model, models, schema, migration, orm, store, storage, dao, entity, prisma, drizzle, views\.py
+Signals: sql, order_?by, group_?by, create_?index, find_?many, find_?one, find_?first, find_?unique, insert_?many, update_?many, select_?related, prefetch_?related, objects\.all, objects\.filter, migration, prisma, drizzle, sequelize, typeorm, knex, sqlalchemy, django, activerecord, gorm, sqlx, diesel, rusqlite, postgres, mysql, sqlite, mongo, dynamo, clickhouse, transaction, materialized, vacuum, tombstone, dataloader, select\b[^;]{1,300}?\bfrom, insert\s+into, update\s+\w+\s+set, delete\s+from, create\s+table, find_?by_?id, find_?all, jpa, hibernate, jdbc*, transactional, entitymanager, \w+repository, dbcontext, _context\.\w+, iqueryable, savechanges*, tolistasync, firstordefaultasync, pgx*, query_?row*, exec_?context, cursor\.execute, execute_?many, bulk_?create
+Weak signals: select, insert, update, delete, join, where, limit, offset, count, index, begin, commit, partition, replica, schema, cursor, query, to_?list, include, row, rows, shard, isolation
+Path signals: db, database, sql, query, repo, repository, model, models, schema, migration, orm, storage, dao, entity, prisma, drizzle, views\.py
 
 #### When to use this file
 

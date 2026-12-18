@@ -1,0 +1,12 @@
+[package]
+name = "session-store"
+version = "2.1.0"
+edition = "2021"
+
+[dependencies]
+lru = "0.12"
+parking_lot = "0.12"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

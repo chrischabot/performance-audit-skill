@@ -65,10 +65,11 @@ jobs:
           set -e
           if [ "$plan_code" -ne 0 ] && [ "$plan_code" -ne 10 ]; then exit "$plan_code"; fi
 
+          # Exit 3 of run-agents.cjs means that some prompts have no reply. The merge names them in the report.
           if [ "$plan_code" -eq 0 ]; then
             node "$SKILL/delegate/run-agents.cjs" --harness claude --yes \
               --packets "$OUT/plan/packets" --replies "$OUT/results" \
-              --repo . --marker "=== REVIEW DATA ===" --model "$AUDIT_MODEL" --parallel 4
+              --repo . --marker "=== REVIEW DATA ===" --model "$AUDIT_MODEL" --parallel 4 || [ "$?" -eq 3 ]
           fi
 
           # Initial merge + second-check packet generation (capture exit 3 if units were missing).
@@ -84,7 +85,7 @@ jobs:
           if [ -d "$OUT/check-packets" ] && [ -n "$(ls -A "$OUT/check-packets" 2>/dev/null)" ]; then
             node "$SKILL/delegate/run-agents.cjs" --harness claude --yes \
               --packets "$OUT/check-packets" --replies "$OUT/check-results" \
-              --repo . --marker "=== FINDINGS TO CHECK ===" --model "$AUDIT_MODEL" --parallel 4
+              --repo . --marker "=== FINDINGS TO CHECK ===" --model "$AUDIT_MODEL" --parallel 4 || [ "$?" -eq 3 ]
             set +e
             node "$SKILL/unit-review/merge-units.cjs" \
               --plan "$OUT/plan/plan.json" --results "$OUT/results" \
@@ -100,7 +101,7 @@ jobs:
           final_code=$?
           set -e
 
-          cp -r "$OUT/report" ./perf-audit-report/
+          cp -R "$OUT/report" ./perf-audit-report/
           cp "$OUT/FINAL-REPORT.md" "$OUT/final.json" "$OUT/baseline.json" ./perf-audit-report/
           mkdir -p /tmp/perf-baseline
           cp "$OUT/baseline.json" /tmp/perf-baseline/baseline.json

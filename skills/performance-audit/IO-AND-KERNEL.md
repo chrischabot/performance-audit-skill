@@ -27,7 +27,7 @@ User-space buffering gathers many small reads or writes into few large ones. Loo
 Vectored calls such as `readv` and `writev` transfer several buffers in one system call, and batched interfaces submit many operations together. Look for a header and a body written in separate calls, for several buffers concatenated into a new one solely so that a single write can send them, and for many small independent operations issued singly where the platform offers a batch form.
 
 **[7.4] Kernel zero-copy paths**
-Moving data from a file to a socket through user space copies it twice and crosses the boundary twice per chunk. Calls such as `sendfile` and `splice`, and zero-copy send flags, keep the data inside the kernel. Look for static-file serving, proxying, and file-to-file copying implemented as a read-then-write loop in user code.
+Moving data from a file to a socket through user space copies it twice and crosses the boundary twice per chunk. Calls such as `sendfile` and `splice`, and zero-copy send flags, keep the data inside the kernel. Look for static-file serving, proxying, and file-to-file copying implemented as a read-then-write loop in user code. On a TLS connection these calls work only with kernel TLS (`kTLS`), because a user-space library must otherwise see the bytes to encrypt them. Check where TLS ends before you suggest them.
 
 **[7.5] Event notification and completion interfaces**
 Scalable I/O uses readiness interfaces such as `epoll` and `kqueue`, or completion interfaces such as `io_uring`, which also allow many operations to be submitted and reaped with few system calls. Look for a thread per connection, for older `select` or `poll` loops over large descriptor sets, and for hand-written event loops where the runtime's own would be faster.

@@ -1,5 +1,5 @@
 # Part 8: Network and Protocol
-Signals: http, https, fetch, axios, reqwest, urllib, httpx, grpc, rpc, socket, tcp, udp, tls, ssl, keep[-_]?alive, pool, timeout, retry, backoff, jitter, compress*, gzip, brotli, zstd, protobuf, json, serializ*, deserializ*, marshal, unmarshal, websocket, sse, event_?source, cache[-_]?control, etag, if[-_]?none[-_]?match, nodelay, singleflight, hedge, poll, webhook
+Signals: http, https, fetch, axios, reqwest, urllib, httpx, grpc, rpc, socket, tcp, udp, tls, ssl, keep[-_]?alive, pool, timeout, retry, backoff, jitter, compress*, gzip, brotli, zstd, protobuf, json, serializ*, deserializ*, marshal, unmarshal, websocket, sse, event_?source, cache[-_]?control, etag, if[-_]?none[-_]?match, nodelay, singleflight, hedge, poll, webhook, rest_?template, web_?client, feign_?client, http_?client, url_?open, requests\.(?:get|post|put|delete|session), (?:get|post)_?for_?(?:object|entity)
 Path signals: net, http, api, client, server, rpc, grpc, proto, proxy, gateway, webhook, transport, socket, fetch
 
 #### When to use this file

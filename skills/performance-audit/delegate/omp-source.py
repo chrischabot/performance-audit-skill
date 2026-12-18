@@ -25,11 +25,14 @@ _root_stack = ExitStack()
 def _parts(path):
     if not path:
         return []
-    parts = path.split('/')
-    if ':' in path or '\\' in path or '\x00' in path or any(
-        part.casefold() in ('', '.', '..', '.git') for part in parts
+    parts = path.split("/")
+    if (
+        ":" in path
+        or "\\" in path
+        or "\x00" in path
+        or any(part.casefold() in ("", ".", "..", ".git") for part in parts)
     ):
-        raise ValueError('Expected a plain relative path within an approved root')
+        raise ValueError("Expected a plain relative path within an approved root")
     return parts
 
 
@@ -44,39 +47,39 @@ def _lines(parent, name):
         fd = _open(stack, name, _FILE, parent)
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > _MAX_FILE:
-            raise ValueError('Not a bounded regular text file')
-        with open(fd, 'rb', closefd=False) as source:
+            raise ValueError("Not a bounded regular text file")
+        with open(fd, "rb", closefd=False) as source:
             data = source.read(_MAX_FILE + 1)
-    if len(data) > _MAX_FILE or b'\x00' in data:
-        raise ValueError('Not a bounded regular text file')
-    return data.decode('utf-8').split('\n')
+    if len(data) > _MAX_FILE or b"\x00" in data:
+        raise ValueError("Not a bounded regular text file")
+    return data.decode("utf-8").split("\n")
 
 
 def _format(rows):
     out = []
     length = 0
     for row in rows:
-        size = len(row.encode('utf-8')) + 1
+        size = len(row.encode("utf-8")) + 1
         if length + size > _MAX_OUTPUT:
-            out.append('[Output limit reached; use a narrower range or search]')
+            out.append("[Output limit reached; use a narrower range or search]")
             break
         out.append(row)
         length += size
-    return '\n'.join(out)
+    return "\n".join(out)
 
 
 def _matches(parent, path, needle):
     count = 0
-    for folder, dirs, files, fd in os.fwalk('.', dir_fd=parent, follow_symlinks=False):
+    for folder, dirs, files, fd in os.fwalk(".", dir_fd=parent, follow_symlinks=False):
         count += 1
-        dirs[:] = sorted(name for name in dirs if name.casefold() != '.git')
+        dirs[:] = sorted(name for name in dirs if name.casefold() != ".git")
         if count > 500:
-            yield '[Search inspected 500 entries; select a smaller directory]'
+            yield "[Search inspected 500 entries; select a smaller directory]"
             return
-        for name in sorted(name for name in files if name.casefold() != '.git'):
+        for name in sorted(name for name in files if name.casefold() != ".git"):
             count += 1
             if count > 500:
-                yield '[Search inspected 500 entries; select a smaller directory]'
+                yield "[Search inspected 500 entries; select a smaller directory]"
                 return
             try:
                 lines = _lines(fd, name)
@@ -85,29 +88,29 @@ def _matches(parent, path, needle):
             location = os.path.normpath(os.path.join(path, folder, name))
             for number, line in enumerate(lines, 1):
                 if needle in line:
-                    yield f'{location}:{number}: {line[:1000]}'
+                    yield f"{location}:{number}: {line[:1000]}"
 
 
 @tool
-def audit_source(root: str, op: str, path: str = '', start: int = 1, end: int = 200, needle: str = '') -> str:
+def audit_source(root: str, op: str, path: str = "", start: int = 1, end: int = 200, needle: str = "") -> str:
     """Read numbered lines, list a directory, or search literal text within an approved root.
 
     root is the driver's root label. path is relative (empty means the root directory).
     op is read (inclusive start and end, up to 400 lines), list, or search (nonempty needle).
     """
     if root not in _audit_roots:
-        raise ValueError('Unknown approved root')
+        raise ValueError("Unknown approved root")
     parts = _parts(path)
     with ExitStack() as stack:
         parent = _audit_roots[root]
-        for part in parts[:-1] if op == 'read' else parts:
+        for part in parts[:-1] if op == "read" else parts:
             parent = _open(stack, part, _DIR, parent)
-        if op == 'read' and parts and 1 <= start <= end <= start + 399:
+        if op == "read" and parts and 1 <= start <= end <= start + 399:
             lines = _lines(parent, parts[-1])
-            return _format(f'{n}: {lines[n - 1]}' for n in range(start, min(len(lines), end) + 1))
-        if op == 'list':
+            return _format(f"{n}: {lines[n - 1]}" for n in range(start, min(len(lines), end) + 1))
+        if op == "list":
             with os.scandir(parent) as entries:
-                return _format(entry.name for entry in entries if entry.name.casefold() != '.git')
-        if op == 'search' and 0 < len(needle) <= 200:
+                return _format(entry.name for entry in entries if entry.name.casefold() != ".git")
+        if op == "search" and 0 < len(needle) <= 200:
             return _format(_matches(parent, path, needle))
-    raise ValueError('Expected list, read with a bounded line range, or search with a literal needle')
+    raise ValueError("Expected list, read with a bounded line range, or search with a literal needle")

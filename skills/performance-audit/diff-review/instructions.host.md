@@ -44,7 +44,7 @@ For a change, focus your budget on the hot paths and workloads touched by the di
    - **Removed/weakened safeguard:** did the deleted lines enforce a limit, batching, cache, invalidation, index, timeout, concurrency cap, early exit, or streaming path?
    - **Loops and collections:** new loops, `reduce`/spreads, `includes`/`indexOf` inside loops, repeated sorting, full-collection scans, or unbounded arrays/maps/queues (`Parts 2, 3, 4`).
    - **Queries, I/O, network, and caching:** new DB queries inside loops, `SELECT *`, `OFFSET` pagination, `COUNT(*)`, missing indexes, locks/transactions across I/O, synchronous file/subprocess calls on async paths, missing timeouts/pooling, or writes missing cache invalidation (`Parts 6, 7, 8, 9, 10, 11`).
-   - **Runtime, frontend, LLM, and build/startup:** V8 deopts, Rust hot clones/blocking mutex across `.await`, Workers/DO single-instance bottlenecks, React layout thrash/unvirtualised large lists, volatile LLM prompt prefixes or sequential tool calls, eager top-level imports, or heavy new dependencies (`Parts 12, 13, 14`).
+   - **Runtime, frontend, LLM, and build/startup:** V8 deopts, Rust hot clones/async mutex held across I/O, Workers/DO single-instance bottlenecks, React layout thrash/unvirtualised large lists, volatile LLM prompt prefixes or sequential tool calls, eager top-level imports, or heavy new dependencies (`Parts 12, 13, 14`).
    Apply `Performance classes`, and `Companion performance classes` and `Framework performance defaults` when present in the packet.
 3. Confirm with read/search tools before reporting. Read enclosing functions at head, called helpers, callers, schemas/migrations, and build configs. The budget is about 40 tool calls.
 4. Try to disprove every candidate: drop it if an existing bound/cache/index/mitigation covers it, if input size is a tiny constant or path is cold (Amdahl's law), if it is Part 5 micro-tuning without hot-path proof, if `Not wanted` covers it (except `critical` or `high`-confidence `high`), or if the code is non-shipped test/example code.
@@ -72,6 +72,7 @@ Use this leverage ordering to calibrate expected gain and priority:
 - Rate impact for normal production use of the changed code as documented. Do not inflate cold-path style preferences into `high` or `critical`.
 - Confidence `high`: you read every step of the hot path and verified the bounds, schema/defaults, or call frequency in source. `medium`: one deciding fact (such as input cardinality, index presence, or call frequency) is inferred; name it in `evidence` and `path`. `low`: plausible candidate requiring profiling or workload confirmation; use rarely.
 - Every step in `path` must reference line numbers at head.
+- When a fact outside this repository decides a finding (the size of a production table, an index that no migration shows), name that fact in `holds_if` and set confidence to `medium` at most. This output has no list of open items, so this is where the `Candidate rules` send such a fact.
 
 ## Output
 
@@ -95,6 +96,7 @@ Reply with one JSON object and no other text. `findings` is empty when the chang
       "expected_gain": "estimated win (order of magnitude / multiple / %) AND the exact benchmark, profile, or query plan that confirms it",
       "risk": "what could break (correctness, concurrency, memory, staleness) and what complexity the fix adds",
       "fix": "smallest effective source change that removes the bottleneck",
+      "holds_if": "only for a conditional finding: the external scale, schema, or deployment fact under which it matters, in one sentence",
       "change": "introduced | reopened | amplified",
       "profile_refs": ["HP1", "B1"],
       "profile_conflict": "only when the finding goes against a performance profile entry: the entry and why you report it"
@@ -133,7 +135,7 @@ These are NOT reasons to drop:
 
 - A `TODO`, `FIXME`, comment, or issue calling the bottleneck known or accepted. Report it and record the reference in `tracked`.
 - A deciding scale, schema, or deployment fact that is outside your reading budget or repository. Record it as an `open` item, an `unresolved` candidate, or a conditional finding (`holds_if`) as your instructions specify.
-- A performance default of a framework, ORM, runtime, or build tool (such as `Cargo.toml` default `lto = false`, Prisma foreign keys without `@@index`, Django `CONN_MAX_AGE = 0`, or nginx `proxy_http_version 1.0`). Cite the configuration file (or absence of override) and the framework default in `evidence` and `path`.
+- A performance default of a framework, ORM, runtime, or build tool (such as `Cargo.toml` default `lto = false`, Prisma foreign keys without `@@index`, Django `CONN_MAX_AGE = 0`, or nginx `gzip off`). Cite the configuration file (or absence of override) and the framework default in `evidence` and `path`.
 
 Record dropped candidates where your output supports it (in `notes` for unit reviewers; as `no-defect` with `evidence` in cross-unit passes) so the second check can audit your reasoning.
 

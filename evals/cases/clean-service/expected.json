@@ -1,0 +1,5 @@
+{
+  "about": "Rust session store that is already sharded, bounded and expiring. The right answer is no material finding.",
+  "must_find": [],
+  "must_not_flag": [{ "what": "the whole service", "file": "src/lib.rs" }]
+}
