@@ -16,14 +16,12 @@ const { cliMain, readArgs } = require("./lib/cli.cjs");
 const measurementTools = require("./lib/measurement-tools.cjs");
 const repoFiles = require("./lib/repo-files.cjs");
 const targetFiles = require("./lib/target-files.cjs");
+const timeBudget = require("./lib/time-budget.cjs");
 const planner = require("./unit-review/plan-units.cjs");
 const repoEvidence = require("./unit-review/repo-evidence.cjs");
 
 const COST = Object.freeze({
-  // From an audit of 212 units: 396 agents, each about 7 minutes, 2.8 findings and 3.2 leads or open items for a unit.
-  agentMinutes: 7.0,
-  fixedMinutes: 8,
-  parallel: 4,
+  // From an audit of 212 units: 396 agents, 2.8 findings and 3.2 leads or open items for a unit.
   itemsPerUnit: 3.6,
   findingsPerUnit: 2.8,
   /** Findings that the cross-unit passes add, for each finding of the units. */
@@ -32,11 +30,7 @@ const COST = Object.freeze({
   hotpathFlows: 14,
   unitsPerVariant: 5,
   sixPhaseAgentsPerUnit: 2.2,
-  sixPhaseMinutes: 5.5,
 });
-
-/** @param {number} agents */
-const hoursOf = (agents) => Math.round(((agents * COST.agentMinutes) / COST.parallel / 60) * 10) / 10;
 
 const DB_WORDS =
   /\b(select|insert|update|delete|prisma|drizzle|sequelize|typeorm|knex|sqlalchemy|gorm|sqlx|diesel|rusqlite|pg|postgres|mysql|sqlite|mongo|transaction|create_index|query)\b/gi;
@@ -62,7 +56,7 @@ const READ_BYTES = 400000;
 /** @param {readonly string[]} argv */
 function parseArgs(argv) {
   const args = readArgs(argv, {
-    values: ["--repo", "--request", "--second-pass", "--plan"],
+    values: ["--repo", "--request", "--second-pass", "--plan", "--minutes", "--parallel"],
     lists: ["--scope", "--exclude"],
     flags: ["--json", "--accept-symlinks", "--skip-symlinks"],
   });
@@ -71,6 +65,8 @@ function parseArgs(argv) {
     request: args.choice("--request", ["audit", "change", "deep", "apply"], "audit"),
     scope: args.list("--scope"),
     exclude: args.list("--exclude"),
+    minutes: args.integer("--minutes", 60, 0),
+    parallel: args.integer("--parallel", 8),
     json: args.flag("--json"),
     secondPass: args.value("--second-pass"),
     plan: args.value("--plan"),
@@ -279,10 +275,10 @@ function advise(opts) {
     });
     if (opts.request === "apply") {
       steps.push({
-        name: "Apply mode (measured batches)",
-        agents: 1,
+        name: "Apply mode",
+        agents: 6,
         detail:
-          "apply/plan-apply.cjs -> Part 1 baseline -> sequential test+benchmark-verified patches -> apply/record-apply.cjs",
+          "Agents fix separate files at the same time, then one build, one test run and one benchmark for everything (about an hour)",
       });
     }
   }
@@ -298,10 +294,26 @@ function advise(opts) {
     history_seeds: history.seeds.length,
     stated_invariants: invariants,
     steps,
-    estimate: { agents: totalAgents, hours: hoursOf(totalAgents) },
+    estimate: {
+      agents: totalAgents,
+      hours: timeBudget.hoursOf(totalAgents, opts.parallel),
+      minutes: opts.minutes,
+      parallel: opts.parallel,
+      units_in_time: Math.min(units, timeBudget.unitsThatFit(opts.minutes, opts.parallel) ?? units),
+    },
     warnings,
     questions,
   };
+}
+
+/** @param {Exclude<ReturnType<typeof advise>, { ranked: unknown }>} a */
+function timeLines({ mode, units, estimate: e }) {
+  const all = `${e.agents} agents (~${e.hours} h at ${e.parallel} parallel)`;
+  if (mode === "change" || mode === "deep" || !e.minutes || e.units_in_time === units) return [`Estimate: ${all}`];
+  return [
+    `With the time limit of ${e.minutes} minutes: the ${e.units_in_time} most important of ${units} units, and the passes that find the most`,
+    `Everything: ${all}. Only when the user asks for it: run-audit.cjs --minutes 0`,
+  ];
 }
 
 /** @param {ReturnType<typeof advise>} a */
@@ -314,7 +326,7 @@ function renderAdvice(a) {
     `# Performance Audit Plan (${a.mode})`,
     `Repository: ${a.repo}`,
     `Scope: ${a.files} reviewable files in ${a.units} unit(s) | Profile: ${a.profile || "none (recommended to draft)"}`,
-    `Estimated agents: ${a.estimate.agents} (~${a.estimate.hours} h at 4 parallel)`,
+    ...timeLines(a),
     `Signals: db=${a.signals.db}, cache=${a.signals.cache}, async=${a.signals.async}, net=${a.signals.net}, llm=${a.signals.llm}, frontend=${a.signals.frontend}, routes=${a.signals.routes}`,
     `Part 1 tooling detected: ${a.measurement.tools.join(", ") || "none detected"} (${a.measurement.benchFiles.length} benchmark file(s))`,
     "",
@@ -329,7 +341,7 @@ function renderAdvice(a) {
 const main = cliMain({
   name: "advise",
   usage:
-    "Usage: node advise.cjs --repo <dir> [--request audit|change|deep|apply] [--scope <path>] [--exclude <path>] [--second-pass <findings.json> --plan <plan.json>] [--json] [--accept-symlinks | --skip-symlinks]",
+    "Usage: node advise.cjs --repo <dir> [--request audit|change|deep|apply] [--minutes 60] [--parallel 8] [--scope <path>] [--exclude <path>] [--second-pass <findings.json> --plan <plan.json>] [--json] [--accept-symlinks | --skip-symlinks]",
   parse: parseArgs,
   run(opts) {
     try {

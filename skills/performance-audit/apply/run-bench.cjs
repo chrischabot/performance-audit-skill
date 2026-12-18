@@ -2,8 +2,9 @@
 "use strict";
 
 /**
- * Measures an optimisation batch: runs the old and the new version in turn, and writes the raw samples where
- * record-apply.cjs reads them, so nobody copies numbers by hand.
+ * Measures the changes of Apply mode: runs the old and the new version in turn, and writes the raw samples where
+ * record-apply.cjs reads them, so nobody copies numbers by hand. A benchmark usually covers all batches together and
+ * has a name of its own. With the ID of a batch as its name, it is the proof of that batch alone.
  *
  * Alternating the versions spreads heat and background load over both. CPU time is the default metric, because on a
  * shared machine the elapsed time of a command mostly shows what else is running.
@@ -32,14 +33,15 @@ const MAX_OUTPUT = 64 * 1024 * 1024;
 /** Above this share of busy cores, elapsed time says little. */
 const BUSY = 0.6;
 
-const USAGE = `Usage: node run-bench.cjs --plan <apply-plan.json> --batch <a001> --repo <dir> [--before <command>] [--after <command>]
-         [--metric cpu|wall|rss|"<name>=/<regex with one group>/[unit]"]... [--higher-is-better <name>]... [--runs 10] [--warmup 1]
+const USAGE = `Usage: node run-bench.cjs --plan <apply-plan.json> --name <name> --repo <dir> [--before <command>] [--after <command>]
+         [--metric cpu|wall|rss|"<name>=/<regex with one group>/[unit]"]... [--higher-is-better <name>]... [--runs 6] [--warmup 1]
          [--same-output "/<regex>/"] [--input-scale <text>] [--timeout 600]
 
 The first --metric is the one to improve (default cpu). The others are side effects that may not get worse. A regular
 expression reads a number that the command prints, for example --metric 'p95=/"turn_us_p95":([0-9.]+)/us'.
 --same-output compares what the expression matches in the output of both versions, for example a digest of the result.
-Writes results/<batch>.bench.json next to the plan, which record-apply.cjs reads. Exit status: 0 the first metric
+--name: any name for a benchmark of all batches together, or the ID of one batch (--batch is the same).
+Writes results/<name>.bench.json next to the plan, which record-apply.cjs reads. Exit status: 0 the first metric
 improved and nothing got worse, 3 it did not, 4 the outputs differ.`;
 
 /** @param {string} text */
@@ -88,7 +90,7 @@ function parseMetric(spec, higher) {
 function parseArgs(argv) {
   const args = readArgs(argv, {
     values: [
-      ...["--plan", "--batch", "--repo", "--before", "--after", "--runs", "--warmup"],
+      ...["--plan", "--name", "--batch", "--repo", "--before", "--after", "--runs", "--warmup"],
       ...["--same-output", "--input-scale", "--timeout"],
     ],
     lists: ["--metric", "--higher-is-better"],
@@ -99,13 +101,15 @@ function parseArgs(argv) {
   if (!before && !after) throw new Error("give --before, --after, or both");
   const metrics = args.list("--metric").length ? args.list("--metric") : ["cpu"];
   const same = args.value("--same-output");
+  const batch = args.value("--batch") ?? args.required("--name");
+  if (!/^[\w.-]+$/.test(batch)) throw new Error("--name: only letters, digits, dots, dashes and underscores");
   return {
     plan,
-    batch: args.required("--batch"),
+    batch,
     repo: path.resolve(args.required("--repo")),
     commands: { ...(before ? { before } : {}), ...(after ? { after } : {}) },
     metrics: metrics.map((m) => parseMetric(m, args.list("--higher-is-better"))),
-    runs: args.integer("--runs", 10),
+    runs: args.integer("--runs", 6),
     warmup: args.integer("--warmup", 1, 0),
     sameOutput: same ? parseRegex(same).regex : null,
     inputScale: args.value("--input-scale") ?? "",
@@ -204,20 +208,27 @@ function verdict(bench) {
   const main = describe(bench.measurement);
   const lines = [`run-bench: ${main.line}: ${main.result.verdict}`];
   let good = main.result.verdict === "improved";
+  let bad = stats.mayBeWorse(main.result, bench.measurement.direction);
   if (good && stats.tailGotWorse(bench.measurement)) {
     good = false;
+    bad = true;
     lines.push("run-bench: the median improved, but the slowest runs got much worse");
   }
   for (const s of bench.side_effects) {
     const side = describe(s);
     const worse = stats.mayBeWorse(side.result, s.direction);
-    if (worse) good = false;
+    if (worse) {
+      good = false;
+      bad = true;
+    }
     lines.push(`run-bench: side effect ${side.line}: ${worse ? "may be WORSE" : "ok"}`);
   }
   lines.push(
     good
-      ? "run-bench: a win. Add the guard, run the tests again, save the patch, and record the batch as kept."
-      : "run-bench: not a win. Revert the batch, or measure again with more --runs or a benchmark that spends its time in this code.",
+      ? "run-bench: a win."
+      : bad
+        ? "run-bench: WORSE. Restore half of the batches, build and measure again, and go on with the half that has the cause. A batch that was measured alone: revert it."
+        : "run-bench: no clear change here. That is fine when another benchmark of the same changes shows the win. Otherwise revert, or choose a benchmark that spends its time in this code.",
   );
   return { good, lines };
 }

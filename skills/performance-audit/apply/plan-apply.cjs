@@ -2,19 +2,17 @@
 "use strict";
 
 /**
- * Plans measured performance optimisation batches from verified audit findings (`final.json`,
- * unit-review `findings.json`, or a six-phase `findings.json` array).
+ * Plans the fixes of an audit (`final.json`, unit-review `findings.json`, or a six-phase `findings.json` array) as a few
+ * large batches that several agents work on at the same time.
  *
- * Enforces safety and leverage discipline:
- * 1. Clean working tree and matching HEAD commit (unless --allow-dirty / --allow-stale).
- * 2. Confirmed findings only by default (requires second-check `confirmed` or six-phase `confirmed`
- *    unless --include-unchecked is passed; defers conditional `holds_if` unless --include-conditional).
- * 3. Highest verified severity first, because severity states the size of the win in this repository. Within one
- *    severity, the leverage of the check decides:
- *    Tier 1 (Parts 14, 2, 3, 11) -> Tier 2 (Parts 10, 8, 9, 7) -> Tier 3 (Parts 4, 6, 12, 13, plus 5.8 build/compiler config)
- *    -> Tier 4 (Part 5 hardware micro-optimisations 5.1-5.7 & 5.9, opt-in via --include-tier4).
- * 4. Multi-file root-cause groups from `final.json` stay together; ungrouped findings group by `(file, impact_tier)`
- *    without mixing tiers, and all batches are sorted globally by top priority.
+ * - No two batches share a file, so nobody waits for anybody. A source file and its header stay together, and so do
+ *   findings with one root cause.
+ * - A time limit decides how much is planned. The highest verified severity comes first, then code on a hot path of the
+ *   profile, then the leverage of the check (tiers 1 to 3; tier 4 only with --include-tier4). The rest is listed as not
+ *   planned.
+ * - Nothing is built, tested or measured per finding. That happens once, for all batches together.
+ * - Only confirmed findings are planned, unless --include-unchecked is given, and only from a clean checkout at the
+ *   audited commit, unless --allow-dirty or --allow-stale is given.
  *
  * Node built-ins only. Executes zero repository code and modifies zero repository files.
  */
@@ -31,6 +29,7 @@ const repoFiles = require("../lib/repo-files.cjs");
 const { gitTarget, rethrowRefused } = require("../lib/safe-git.cjs");
 const sanitize = require("../lib/sanitize.cjs");
 const targetFiles = require("../lib/target-files.cjs");
+const timeBudget = require("../lib/time-budget.cjs");
 const vocab = require("../lib/vocabulary.cjs");
 
 /** @typedef {import("../lib/types").Finding} Finding */
@@ -48,7 +47,7 @@ const PROFILE_BYTES = 60000;
 /** @param {string[]} argv */
 function parseArgs(argv) {
   const args = readArgs(argv, {
-    values: ["--findings", "--repo", "--out", "--min-severity", "--max-batches", "--batch-size", "--profile"],
+    values: ["--findings", "--repo", "--out", "--min-severity", "--minutes", "--parallel", "--profile"],
     lists: ["--exclude"],
     flags: ["--include-unchecked", "--include-tier4", "--include-conditional", "--allow-dirty", "--allow-stale"],
   });
@@ -63,8 +62,8 @@ function parseArgs(argv) {
     allowDirty: args.flag("--allow-dirty"),
     allowStale: args.flag("--allow-stale"),
     exclude: args.list("--exclude").map((p) => p.replace(/^\.\//, "").replace(/\/+$/, "")),
-    maxBatches: args.integer("--max-batches", 10),
-    batchSize: args.integer("--batch-size", 3),
+    minutes: args.integer("--minutes", 60, 0),
+    parallel: args.integer("--parallel", 6),
     profile: args.value("--profile"),
   };
 }
@@ -205,45 +204,80 @@ function skipReason(f, opts) {
   return null;
 }
 
+const C_FAMILY = /\.(c|cc|cpp|cxx|m|mm|h|hh|hpp|hxx)$/i;
+
 /**
- * Groups eligible findings into batches that can be measured and reverted on their own: findings with one root cause
- * stay together, the rest share a batch only when they share a file and a tier.
- * @param {IdentifiedFinding[]} eligible
- * @param {RootCauseGroup[]} groups
- * @param {number} batchSize
- * @param {(a: Finding, b: Finding) => number} order
+ * What one agent must own as a whole: a file, and for the C family also the header or source of the same name, which
+ * can be in another directory.
+ * @param {string} file
  */
-function makeBatches(eligible, groups, batchSize, order) {
-  const left = new Map(eligible.map((f) => [f.id, f]));
-  /** @type {{ rootCause: string | null; findings: IdentifiedFinding[] }[]} */
-  const sets = [];
+const ownerKey = (file) => (C_FAMILY.test(file) ? `c:${path.posix.basename(file).replace(C_FAMILY, "")}` : file);
+
+/**
+ * Sets of findings that cannot be split over two agents, because they touch the same files or have one root cause.
+ * @param {IdentifiedFinding[]} findings
+ * @param {RootCauseGroup[]} groups
+ */
+function inseparable(findings, groups) {
+  /** @type {Map<string, string>} */
+  const parent = new Map();
+  /** @param {string} key @returns {string} */
+  const root = (key) => {
+    const up = parent.get(key);
+    if (up === undefined || up === key) return key;
+    const top = root(up);
+    parent.set(key, top);
+    return top;
+  };
+  const byId = new Map(findings.map((f) => [f.id, f]));
   for (const g of groups) {
-    const members = (Array.isArray(g?.ids) ? g.ids : []).flatMap((id) => left.get(id) ?? []);
-    if (members.length < 2) continue;
-    for (const m of members) left.delete(m.id);
-    sets.push({ rootCause: g.root_cause || null, findings: members });
+    const keys = (Array.isArray(g?.ids) ? g.ids : []).flatMap((id) => byId.get(id)?.file ?? []).map(ownerKey);
+    for (const key of keys.slice(1)) parent.set(root(key), root(keys[0] ?? key));
   }
   /** @type {Map<string, IdentifiedFinding[]>} */
-  const byFileTier = new Map();
-  for (const f of left.values()) {
-    const key = `${f.file}\0${f.impact_tier}`;
-    byFileTier.set(key, [...(byFileTier.get(key) ?? []), f]);
+  const sets = new Map();
+  for (const f of findings) {
+    const key = root(ownerKey(f.file));
+    sets.set(key, [...(sets.get(key) ?? []), f]);
   }
-  for (const findings of byFileTier.values()) sets.push({ rootCause: null, findings });
+  return [...sets.values()];
+}
 
-  return sets
-    .flatMap(({ rootCause, findings }) => {
-      const sorted = [...findings].sort(order);
-      const slices = [];
-      for (let i = 0; i < sorted.length; i += batchSize)
-        slices.push({ rootCause, findings: sorted.slice(i, i + batchSize) });
-      return slices;
-    })
-    .flatMap(({ rootCause, findings }) => {
-      const [top] = findings;
-      return top ? [{ rootCause, top, findings, files: [...new Set(findings.map((f) => f.file))] }] : [];
+/**
+ * Divides the findings over the agents. Whole sets go to the agent with the least work, the most important ones first,
+ * until every agent has what fits into the time.
+ * @param {IdentifiedFinding[]} eligible
+ * @param {RootCauseGroup[]} groups
+ * @param {{ parallel: number; perAgent: number; order: (a: Finding, b: Finding) => number }} limits
+ */
+function makeBatches(eligible, groups, { parallel, perAgent, order }) {
+  /** @type {IdentifiedFinding[][]} */
+  const lanes = Array.from({ length: parallel }, () => []);
+  /** @type {IdentifiedFinding[]} */
+  const left = [];
+  const sets = inseparable(eligible, groups).map((set) => set.sort(order));
+  for (const set of sets.sort(([a], [b]) => (a && b ? order(a, b) : 0))) {
+    const lane = lanes.reduce((least, l) => (l.length < least.length ? l : least));
+    const room = perAgent - lane.length;
+    lane.push(...set.slice(0, room));
+    left.push(...set.slice(room));
+  }
+  const batches = lanes
+    .flatMap((findings) => {
+      const [top] = findings.sort(order);
+      return top ? [{ top, findings, files: [...new Set(findings.map((f) => f.file))] }] : [];
     })
     .sort((a, b) => order(a.top, b.top));
+  return { batches, left };
+}
+
+/** The parts of a finding that the agent who fixes it needs. @param {IdentifiedFinding} f */
+function forWorker(f) {
+  const { id, title, catalogue_id, file, line, path: route, evidence, expected_gain, risk, fix, holds_if } = f;
+  return {
+    ...{ id, title, severity: f.check?.severity || f.severity, catalogue_id, file, line, function: f.function },
+    ...{ path: route, evidence, expected_gain, risk, fix, holds_if, second_check: f.check?.reason },
+  };
 }
 
 /** @param {PlanOptions} opts */
@@ -273,10 +307,15 @@ function build(opts) {
   /** @param {Finding} f */
   const isHot = (f) => hotPaths.some((p) => p.test(f.file));
 
-  const all = makeBatches(eligible, input.groups, opts.batchSize, byRank(isHot));
-  for (const f of all.slice(opts.maxBatches).flatMap((b) => b.findings))
-    skipped.push({ id: f.id, title: f.title, reason: `over --max-batches limit (${opts.maxBatches})` });
-  const batches = all.slice(0, opts.maxBatches).map((b, i) => ({
+  const budget = timeBudget.editBudget(opts.minutes);
+  const { batches: packed, left } = makeBatches(eligible, input.groups, {
+    parallel: opts.parallel,
+    perAgent: budget.findings,
+    order: byRank(isHot),
+  });
+  for (const f of left)
+    skipped.push({ id: f.id, title: f.title, reason: `does not fit into --minutes ${opts.minutes}` });
+  const batches = packed.map((b, i) => ({
     ...b,
     batchId: `a${String(i + 1).padStart(3, "0")}`,
     changed: b.files.filter((f) => changedSinceAudit(opts.repo, f, blobs)),
@@ -291,51 +330,34 @@ function build(opts) {
   const planFile = path.join(opts.out, "apply-plan.json");
   const instructions = promptTemplates.withParts(fs.readFileSync(path.join(__dirname, "instructions.md"), "utf8"), {
     MARKER: APPLY_MARKER,
+    MINUTES: budget.minutes ? `You have about ${budget.minutes} minutes.` : "There is no time limit.",
   });
   fs.mkdirSync(path.join(opts.out, "packets"), { recursive: true });
   fs.mkdirSync(path.join(opts.out, "results"), { recursive: true });
-  // One agent usually works through every batch: it reads the instructions once, and not again in each packet.
-  const guide = path.join(opts.out, "INSTRUCTIONS.md");
-  const profileSection = profileText
-    ? `From \`${profilePath}\`:\n\n${sanitize.dataBlock(profileText)}`
-    : "No `PERFORMANCE-PROFILE.md` found.";
-  fs.writeFileSync(guide, `${instructions.trim()}\n\n${APPLY_MARKER}\n\n## Performance profile\n\n${profileSection}\n`);
-  /** @param {string[]} files */
-  const hot = (files) => profileFile.focusProfile(profileText ?? "", files).matched;
   for (const b of batches) {
-    const findingsJson = JSON.stringify(b.findings, null, 2);
+    const profileSection = profileText
+      ? `From \`${profilePath}\`:\n\n${sanitize.dataBlock(profileFile.focusText(profileText, b.files))}`
+      : "No `PERFORMANCE-PROFILE.md` found.";
+    const findingsJson = JSON.stringify(b.findings.map(forWorker), null, 2);
     const fence = sanitize.fenceFor(findingsJson);
-    /** @param {string} action */
-    const snapshotCommand = (action) =>
-      `\`node "$SKILL_DIR/apply/snapshot.cjs" --plan "${planFile}" --batch ${b.batchId} --repo "${opts.repo}" --action ${action}\``;
     const packet = [
-      `Do this batch as \`${guide}\` says. Read that file once, before your first batch: it also has the performance profile.`,
+      instructions.trim(),
       APPLY_MARKER,
       `## Batch \`${b.batchId}\``,
       [
-        `- Plan ID: \`${planId}\``,
-        `- Target file(s): ${b.files.map(sanitize.codeSpan).join(", ")}`,
-        ...(b.rootCause ? [`- Shared root cause: ${sanitize.singleLine(b.rootCause)}`] : []),
-        `- Priority tier: \`${b.top.impact_tier}\` | Top severity: \`${b.top.check?.severity || b.top.severity}\``,
-        ...(hot(b.files).length
-          ? [`- Hot paths of the profile: ${hot(b.files).map(sanitize.singleLine).join("; ")}`]
-          : []),
-        `- Check IDs: ${[...new Set(b.findings.map((f) => f.catalogue_id))].map(sanitize.codeSpan).join(", ")}`,
+        `- Repository: \`${opts.repo}\``,
+        `- Your files: ${b.files.map(sanitize.codeSpan).join(", ")}`,
+        `- Files of the other agents: \`batches[].files\` in \`${planFile}\``,
+        `- Write your result to: \`${path.join(opts.out, "results", `${b.batchId}.json`)}\``,
         ...(b.changed.length
           ? [
               `- Changed since the audit: ${b.changed.map(sanitize.codeSpan).join(", ")}. The line numbers can be wrong, and the problem can be gone: read the code first`,
             ]
           : []),
-        `- Before editing: ${snapshotCommand("save")}`,
-        `- To measure: \`node "$SKILL_DIR/apply/run-bench.cjs" --plan "${planFile}" --batch ${b.batchId} --repo "${opts.repo}" --before "<old version>" --after "<new version>"\``,
-        `- To revert: ${snapshotCommand("restore")}`,
-        `- To keep: ${snapshotCommand("patch")}`,
-        `- Detected test/benchmark tooling: ${tools.tools.join(", ") || "none: write a minimal reproducible local benchmark (Part 1.2)"}`,
-        ...(tools.benchFiles.length
-          ? [`- Existing benchmark files: ${tools.benchFiles.map(sanitize.codeSpan).join(", ")}`]
-          : []),
       ].join("\n"),
-      "## Findings in this batch",
+      "## Performance profile",
+      profileSection,
+      `## Findings (${b.findings.length}), the most important first`,
       `${fence}json\n${findingsJson}\n${fence}`,
       vocab.endMarker(APPLY_MARKER),
     ].join("\n\n");
@@ -343,7 +365,7 @@ function build(opts) {
   }
 
   const plan = {
-    version: 3,
+    version: 4,
     plan_id: planId,
     repo: opts.repo,
     head_commit: head,
@@ -355,6 +377,8 @@ function build(opts) {
     include_conditional: opts.includeConditional,
     profile: profilePath,
     measurement: tools,
+    minutes: opts.minutes,
+    edit_minutes: budget.minutes,
     summary: {
       total_input: input.findings.length,
       eligible: eligible.length,
@@ -366,7 +390,6 @@ function build(opts) {
       batch_id: b.batchId,
       files: b.files,
       ...(b.changed.length ? { changed_since_audit: b.changed } : {}),
-      ...(b.rootCause ? { root_cause: b.rootCause } : {}),
       top_tier: b.top.impact_tier,
       top_severity: b.top.check?.severity || b.top.severity,
       catalogue_ids: [...new Set(b.findings.map((f) => f.catalogue_id))],
@@ -382,7 +405,7 @@ function build(opts) {
 const main = cliMain({
   name: "plan-apply",
   usage:
-    "Usage: node plan-apply.cjs --findings <final.json|findings.json> --repo <dir> --out <dir> [--min-severity medium] [--include-unchecked] [--include-tier4] [--include-conditional] [--exclude <path>]... [--allow-dirty] [--allow-stale] [--max-batches 10] [--batch-size 3] [--profile <file>]",
+    "Usage: node plan-apply.cjs --findings <final.json|findings.json> --repo <dir> --out <dir> [--min-severity medium] [--include-unchecked] [--include-tier4] [--include-conditional] [--exclude <path>]... [--allow-dirty] [--allow-stale] [--minutes 60] [--parallel 6] [--profile <file>]",
   parse: parseArgs,
   run(opts) {
     const { exit, plan } = build(opts);
@@ -390,8 +413,9 @@ const main = cliMain({
       process.stderr.write(`plan-apply: 0 actionable batches (${plan.summary.skipped} skipped)\n`);
       return exit;
     }
+    const { planned_findings: planned, skipped } = plan.summary;
     process.stdout.write(
-      `plan-apply: ${plan.batches.length} ordered batch packet(s) (${plan.summary.planned_findings} finding(s), ${plan.summary.skipped} skipped) in ${opts.out}\nnext: follow ${path.join(opts.out, "INSTRUCTIONS.md")} for each batch in order; finish with apply/record-apply.cjs\n`,
+      `plan-apply: ${planned} finding(s) in ${plan.batches.length} batch(es) with separate files, ${skipped} left out, in ${opts.out}\n${plan.edit_minutes ? `time: about ${plan.edit_minutes} min for the agents, then ${opts.minutes - plan.edit_minutes} min to build, test and measure once\n` : ""}benchmarks: ${plan.measurement.benchFiles.slice(0, 5).join(", ") || "none found: choose or write one that spends its time in this code"}\nnext: apply/snapshot.cjs --batch all --action save, then one agent for each packet, all at the same time (APPLY-OPTIMIZATIONS.md)\n`,
     );
     return exit;
   },

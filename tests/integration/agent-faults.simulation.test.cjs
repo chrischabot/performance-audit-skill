@@ -83,7 +83,7 @@ describe("agent processes that fail", () => {
       `#!/bin/sh\nDIR='${dir}'\necho x >> "$DIR/starts"\nif [ "$(wc -l < "$DIR/starts")" -gt 1 ]; then echo '${result()}'; exit 0; fi\n${script}\n`,
       { mode: 0o755 },
     );
-    const args = ["--harness", "claude", "--launcher", launcher ?? cli, "--model", "fake", "--timeout", "2", "--yes"];
+    const args = ["--harness", "claude", "--launcher", launcher ?? cli, "--model", "fake", "--timeout", "5", "--yes"];
     args.push(
       "--packets",
       path.join(dir, "packets"),

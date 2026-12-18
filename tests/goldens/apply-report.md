@@ -1,27 +1,33 @@
 # Performance optimisation report
 
 - **Batches:** 3 planned, 3 recorded: 1 kept, 1 reverted, 1 deferred, 0 superseded
-- **Regression guards added:** 1
+- **Findings fixed:** 1
+- **Regression guards added:** 0
+
+## Measured with all batches together
+
+These numbers belong to all changes as a whole. How much each batch adds is not known, and some changes may add nothing.
+
+| Benchmark | Metric | Before | After | Change | Result |
+|-----------|--------|--------|-------|--------|--------|
+| upload | dedupe | <time> ms | <time> ms | <change> | improved |
 
 ## Kept (1)
 
 | Batch | Check | Files | Metric | Before | After | Change | Guard |
 |-------|-------|-------|--------|--------|-------|--------|-------|
-| `a001` | 2.2 | `src/catalog.js`, `test/catalog.test.js` | dedupe | <time> ms | <time> ms | <change> | test/catalog.test.js |
+| `a001` | 2.2 | `src/catalog.js`, `test/catalog.test.js` | with the others |  |  | see above | none |
 
 ### `a001` (2.2): P-d0c3f2b749
 
-- **Measured:** dedupe <before> -> <after> ms (<change>) from 6 and 6 sample(s), measured by run-bench.cjs
-- **Command:** `"<node>" "<out>/bench.cjs" "<out>/repo"` (20,000 distinct rows)
-- **Correctness:** passed (`node --test test/catalog.test.js`)
-- **Regression guard:** added at `test/catalog.test.js`: order and first-wins behaviour
+- **Correctness:** passed (`node --check src/orders.js && node --test test/catalog.test.js`)
 - **Undo:** `git apply -R "<out>/apply/patches/a001.patch"`
-- **Decision:** Linear instead of quadratic
+- **Decision:** 1 of 1 findings fixed
 
 ## Reverted (1)
 
-- `a002` (10.1): The join returned items in another order
+- `a002` (10.1): It did not load
 
 ## Deferred (1)
 
-- `a003` (9.3): The owner has to choose the cache size
+- `a003` (9.3): 0 of 1 findings fixed; P-a007dc4035: The owner has to choose the cache size

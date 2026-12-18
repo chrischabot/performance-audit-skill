@@ -35,6 +35,7 @@
  *   --only <name>     run only this prompt (more than one time)
  *   --parallel <n>    agent processes at the same time (default 4)
  *   --timeout <s>     time limit of one process in seconds (default 1200). The process is killed at the limit.
+ *   --until <time>    start no agent after this time, in seconds since 1970. Prompts without a reply stay as they are.
  *   --retries <n>     new attempts for a process that ended with an error or with no reply (default 1)
  *   --self-test       start one short agent that tries a shell command, a write, a read of a canary file outside the
  *                     allowed directories, and a fetch from a test server on 127.0.0.1, and check that only the allowed
@@ -84,6 +85,7 @@ function parseArgs(argv) {
       "--parallel",
       "--timeout",
       "--retries",
+      "--until",
     ],
     lists: ["--read", "--deny", "--write", "--only"],
     flags: ["--self-test", "--yes"],
@@ -117,6 +119,7 @@ function parseArgs(argv) {
     parallel: args.integer("--parallel", 4),
     timeout: args.integer("--timeout", 1200),
     retries: args.integer("--retries", 1, 0),
+    until: args.integer("--until", 0) * 1000,
     yes: args.flag("--yes"),
   };
   if (args.flag("--self-test")) {
@@ -218,11 +221,18 @@ async function runAll(opts) {
     const minutes = Math.ceil((left * median) / Math.min(opts.parallel, Math.max(left, 1)) / 60);
     return `${names.length - left - failed.length} of ${names.length}${left ? `, about ${minutes} min left` : ""}`;
   };
+  const late = () => opts.until > 0 && Date.now() >= opts.until;
+  /** @type {string[]} */
+  const notStarted = [];
   const worker = async () => {
     for (let name = queue.shift(); name; name = queue.shift()) {
+      if (late()) {
+        notStarted.push(name);
+        continue;
+      }
       const packet = path.join(opts.packets, `${name}.md`);
       let done = false;
-      for (let attempt = 0; attempt <= opts.retries && !done; attempt += 1) {
+      for (let attempt = 0; attempt <= opts.retries && !done && !(attempt && late()); attempt += 1) {
         const raw = path.join(opts.replies, "raw", `${name}${attempt ? `.attempt${attempt + 1}` : ""}.jsonl`);
         const started = Date.now();
         const run = await agentProcess.runAgent(opts, promptFor(opts, packet), raw);
@@ -278,9 +288,9 @@ async function runAll(opts) {
   await Promise.all(Array.from({ length: Math.min(opts.parallel, todo.length) }, worker));
   agentProcess.log(
     opts,
-    `${todo.length - failed.length} of ${todo.length} prompts have a reply${failed.length ? `; no reply: ${failed.join(", ")}` : ""}`,
+    `${todo.length - failed.length - notStarted.length} of ${todo.length} prompts have a reply${failed.length ? `; no reply: ${failed.join(", ")}` : ""}${notStarted.length ? `; not started, the time was up: ${notStarted.join(", ")}` : ""}`,
   );
-  return failed.length ? isolationTest.EXIT.missing : 0;
+  return failed.length || notStarted.length ? isolationTest.EXIT.missing : 0;
 }
 
 /** @param {string[]} argv */

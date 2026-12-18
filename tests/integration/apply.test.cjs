@@ -167,7 +167,7 @@ describe("apply pipeline: plan-apply, snapshot, and record-apply", () => {
       // - P-58: Check 5.8 (Compiler/build config) on Cargo.toml -> MUST be included by default (exempt from Part 5 micro exclusion!)
       // - P-53: Check 5.3 (Branch micro-opt) even if impact_tier forged as tier-2 -> MUST be excluded by catalogue_id!
       // - P-cond: finding with holds_if -> deferred by default unless --include-conditional
-      // - P-overflow: extra finding exceeding --max-batches -> MUST appear in skipped[]!
+      // - P-overflow: extra finding that does not fit into the time -> MUST appear in skipped[]!
       const fullJson = path.join(out, "final.json");
       fs.writeFileSync(
         fullJson,
@@ -293,23 +293,24 @@ describe("apply pipeline: plan-apply, snapshot, and record-apply", () => {
         repo,
         "--out",
         applyDir,
-        "--max-batches",
-        "3",
+        "--minutes",
+        "8",
+        "--parallel",
+        "2",
       ]);
       assert.equal(plannedCli.status, 0, plannedCli.stderr);
       const plan = JSON.parse(fs.readFileSync(path.join(applyDir, "apply-plan.json"), "utf8"));
-      assert.equal(plan.batches.length, 3);
-      // Batch 1: critical Tier 3 hazard FIRST!
-      assert.deepEqual(plan.batches[0].finding_ids, ["P-crit"]);
+      // Eight minutes leave room for two findings for each of the two agents. The critical one comes first, and the
+      // compiler setting (5.8) is not left out with the rest of Part 5.
+      assert.equal(plan.batches.length, 2);
+      assert.deepEqual(plan.batches[0].finding_ids, ["P-crit", "P-58"]);
       // Batch 2: multi-file root-cause group across a.js & b.js!
       assert.deepEqual(plan.batches[1].finding_ids, ["P-grp1", "P-grp2"]);
       assert.deepEqual(plan.batches[1].files, ["a.js", "b.js"]);
-      // Batch 3: 5.8 exempted from Part 5 exclusion!
-      assert.deepEqual(plan.batches[2].finding_ids, ["P-58"]);
-      // Skipped must account for P-53 (Part 5 micro), P-cond (holds_if), AND P-extra (over --max-batches)!
+      // Skipped must account for P-53 (Part 5 micro), P-cond (holds_if), AND P-extra (no time)!
       assert.ok(plan.skipped.some((s) => s.id === "P-53" && /Part 5/.test(s.reason)));
       assert.ok(plan.skipped.some((s) => s.id === "P-cond" && /holds_if/.test(s.reason)));
-      assert.ok(plan.skipped.some((s) => s.id === "P-extra" && /--max-batches/.test(s.reason)));
+      assert.ok(plan.skipped.some((s) => s.id === "P-extra" && /does not fit into --minutes 8/.test(s.reason)));
       assert.equal(plan.summary.planned_findings + plan.summary.skipped, plan.summary.total_input);
 
       // Verify --include-conditional includes P-cond
@@ -388,9 +389,16 @@ describe("apply pipeline: plan-apply, snapshot, and record-apply", () => {
         planApply.parseArgs(["--findings", finalJson, "--repo", repo, "--out", applyDir]),
       );
       assert.equal(planned.exit, 0);
-      // Same file with different tiers MUST NOT mix into one batch!
-      assert.equal(planned.plan.batches.length, 2);
+      // One file has one agent.
+      const [both] = planned.plan.batches;
+      assert.deepEqual([planned.plan.batches.length, both.finding_ids.length], [1, 2]);
+      // A plan of an earlier version: two batches one after the other in the same file, each measured alone.
       const planPath = path.join(applyDir, "apply-plan.json");
+      const alone = [
+        { ...both, batch_id: "a001", finding_ids: ["P-1111111111"], catalogue_ids: ["2.2"] },
+        { ...both, batch_id: "a002", finding_ids: ["P-2222222222"], catalogue_ids: ["9.3"] },
+      ];
+      fs.writeFileSync(planPath, JSON.stringify({ ...planned.plan, batches: alone }));
 
       // Batch a001: save snapshot -> apply fix to shared.js -> save patch (kept!)
       assert.equal(
@@ -635,6 +643,113 @@ describe("apply pipeline: plan-apply, snapshot, and record-apply", () => {
       }
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("gives each agent files of its own, with the header of a source file and shared root causes together", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "perf-apply-lanes-"));
+    try {
+      const names = ["src/Folk.cpp", "include/Folk.h", ...Array.from({ length: 30 }, (_, i) => `src/f${i % 15}.ts`)];
+      const findings = names.map((file, i) => ({
+        ...{
+          id: `P-${i}`,
+          title: "t",
+          severity: i % 3 ? "medium" : "high",
+          confidence: "high",
+          catalogue_id: "2.2",
+          file,
+        },
+        ...{ category: "c", line: 1, evidence: "e", expected_gain: "g", risk: "r", check: { verdict: "confirmed" } },
+      }));
+      const file = path.join(dir, "final.json");
+      fs.writeFileSync(file, JSON.stringify({ findings, groups: [{ ids: ["P-2", "P-3"], root_cause: "one helper" }] }));
+      const planned = (...more) =>
+        planApply.build(
+          planApply.parseArgs(["--findings", file, "--repo", dir, "--out", path.join(dir, "o"), ...more]),
+        );
+      const { plan } = planned("--parallel", "4");
+      const laneOf = (id) => plan.batches.findIndex((b) => b.finding_ids.includes(id));
+      assert.equal(laneOf("P-0"), laneOf("P-1"), "Folk.cpp and Folk.h");
+      assert.equal(laneOf("P-2"), laneOf("P-3"), "one root cause");
+      const files = plan.batches.flatMap((b) => b.files);
+      assert.equal(new Set(files).size, files.length, "no file has two agents");
+      assert.deepEqual(plan.batches.map((b) => b.finding_ids.length).sort(), [8, 8, 8, 8]);
+      const packet = fs.readFileSync(path.join(dir, "o/packets/a001.md"), "utf8");
+      assert.match(packet, /about 40 minutes/);
+      // Less time: fewer findings, and the severe ones are the ones that stay.
+      const short = planned("--parallel", "2", "--minutes", "8").plan;
+      assert.equal(short.summary.planned_findings, 4);
+      const high = new Set(findings.filter((f) => f.severity === "high").map((f) => f.id));
+      assert.ok(short.batches.every((b) => high.has(b.finding_ids[0])));
+      assert.equal(planned("--minutes", "0").plan.summary.planned_findings, findings.length);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts all batches on one shared proof, and none of them when a benchmark is worse", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "perf-apply-together-"));
+    try {
+      const batch = (batch_id, ids, files) => ({ batch_id, files, finding_ids: ids, catalogue_ids: ["2.2"] });
+      const plan = path.join(dir, "apply-plan.json");
+      const batches = [batch("a001", ["P-1", "P-2"], ["a.js"]), batch("a002", ["P-3"], ["b.js"])];
+      fs.writeFileSync(plan, JSON.stringify({ version: 4, plan_id: "p", batches }));
+      const results = path.join(dir, "results");
+      fs.mkdirSync(results);
+      const write = (name, value) => fs.writeFileSync(path.join(results, `${name}.json`), JSON.stringify(value));
+      const bench = (name, before, after) => {
+        const measurement = { command: "./bench", metric: "CPU time", unit: "ms", direction: "lower_is_better" };
+        write(`${name}.bench`, { batch_id: name, measurement: { ...measurement, before, after }, side_effects: [] });
+      };
+      const record = () => {
+        const run = runCli("record-apply.cjs", ["--plan", plan, "--results", results, "--out", dir]);
+        return { ...run, log: JSON.parse(fs.readFileSync(path.join(dir, "apply-log.json"), "utf8")) };
+      };
+      const slow = [100, 101, 102, 103, 104];
+      const fast = slow.map((v) => v / 2);
+      write("a001", { fixed: ["P-1"], skipped: { "P-2": "no time" }, files_modified: ["a.js"] });
+      write("a002", { fixed: ["P-3"], skipped: {}, files_modified: ["b.js"] });
+      write("all", { correctness: { commands: ["npm test"], passed: true } });
+      bench("combat", slow, fast);
+      bench("save", slow, slow);
+
+      const good = record();
+      assert.equal(good.status, 0, good.stderr + good.log.gaps);
+      assert.deepEqual([good.log.summary.kept, good.log.summary.findings_fixed], [2, 2]);
+      const report = fs.readFileSync(path.join(dir, "APPLY-REPORT.md"), "utf8");
+      assert.match(report, /\| combat \| CPU time \| 102 ms \| 51 ms \| -50\.0% \| improved \|/);
+      assert.match(report, /How much each batch adds is not known/);
+      assert.match(report, /\*\*Not fixed:\*\* P-2: no time/);
+
+      const gapsWhen = (change) => {
+        change();
+        const bad = record();
+        assert.equal(bad.status, 3);
+        return bad.log.gaps.join("\n");
+      };
+      assert.match(
+        gapsWhen(() => bench("save", fast, slow)),
+        /benchmark save: "CPU time" may be worse[\s\S]*a001: .*do not prove/,
+      );
+      assert.match(
+        gapsWhen(() => ["save", "combat"].map((name) => bench(name, slow, slow))),
+        /no benchmark .* shows a gain/,
+      );
+      bench("combat", slow, fast);
+      assert.match(
+        gapsWhen(() => write("a001", { fixed: ["P-1"], skipped: {}, files_modified: ["a.js"] })),
+        /each of P-1, P-2 must be either in fixed or in skipped/,
+      );
+      write("all", { correctness: { commands: ["npm test"], passed: true }, reverted: { a001: "broke the build" } });
+      const back = record();
+      assert.equal(back.status, 0, back.log.gaps.join());
+      assert.deepEqual([back.log.summary.kept, back.log.summary.reverted], [1, 1]);
+      assert.match(
+        gapsWhen(() => write("all", { correctness: { commands: ["true"], passed: true } })),
+        /real test command/,
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 

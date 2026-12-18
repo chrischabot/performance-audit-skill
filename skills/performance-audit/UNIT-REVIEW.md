@@ -1,10 +1,10 @@
 # Full audit: unit review
 
-A script divides the repository into units of about 12 files. One read-only agent reads each unit with the checks that fit its code. Fresh agents then try to disprove every finding, and further passes look for what no single unit shows. The result is one ranked report. No code of the repository runs, so the report holds candidates: [Apply mode](APPLY-OPTIMIZATIONS.md) or a benchmark confirms the gain.
+A script picks the most important code that can be read in the time limit, one hour by default, and divides it into units of about 12 files. One read-only agent reads each unit with the checks that fit its code. Fresh agents then try to disprove every finding, and further passes look for what no single unit shows. The result is one ranked report. No code of the repository runs, so the report holds candidates: [Apply mode](APPLY-OPTIMIZATIONS.md) or a benchmark confirms the gain.
 
 ## Before you start
 
-1. **Ask how much is worth reading.** Reading everything takes hours: an audit of 1,600 files started 396 agents, and finished after five hours at 12 in parallel. When the repository has benchmarks or production profiles, look at them first, write the hot paths into a `PERFORMANCE-PROFILE.md` ([how](PERFORMANCE-PROFILE.md)), and audit those with `--hot-only`. Audit the rest later, or never.
+1. **Keep the time limit.** Reading everything takes hours: an audit of 1,600 files started 396 agents, and finished after five hours at 12 in parallel. In that repository, the code that fits into one hour held more than half of the high findings. When there are benchmarks or production profiles, look at them first, and write the hot paths into a `PERFORMANCE-PROFILE.md` ([how](PERFORMANCE-PROFILE.md)): they raise the rank of a file.
 2. **Get an estimate:** `node "$SKILL_DIR/advise.cjs" --repo <checkout> --request audit`. Show the user the agents, the time, the model, and its questions. Wait for approval. Read [DELEGATION.md](DELEGATION.md) before you start agents.
 3. **Tell others who work in the checkout.** They can go on. Each packet holds its files as they were when the audit was planned, and Apply mode marks what changed since.
 
@@ -13,11 +13,14 @@ A script divides the repository into units of about 12 files. One read-only agen
 `OUT` is a new directory outside the repository.
 
 ```bash
-node "$SKILL_DIR/run-audit.cjs" --repo . --out "$OUT" --harness claude --model "$MODEL" --parallel 4 --yes
+node "$SKILL_DIR/run-audit.cjs" --repo . --out "$OUT" --harness claude --model "$MODEL" --minutes 60 --parallel 8 --yes
 ```
 
 This plans the units and runs every step below to `$OUT/FINAL-REPORT.md`. Start it in the background and wait for it to end. It uses its own copy of the skill in `$OUT/skill`. After a crash or a restart, run the same command again: it goes on where it stopped.
 
+- `--minutes <n>`: the time limit. No agent starts after it, except to check what was found, so the end can be some 15 minutes later. `0` reads everything and runs every pass. Use it only when the user asked for that.
+- `--parallel <n>`: more agents read more in the same time.
+- `--baseline "$OUT/baseline.json"`, with a new `--out`: go on with the files that did not fit, or that changed since.
 - `--scope <path>`, `--exclude <path>` (both repeatable), `--hot-only`, `--profile <file>`
 - `--pass <name>` (repeatable): only these cross-unit passes
 - `--effort`, `--timeout`, `--launcher`, `--command`: see [DELEGATION.md](DELEGATION.md)
@@ -42,6 +45,8 @@ node "$SKILL_DIR/status.cjs" --out "$OUT" --file src/orders
 | History | up to 3 | More places like the ones that past commits fixed | `history` |
 | Variants | up to 10 | More places like the confirmed findings | `variants` |
 | Chains | 1 | Findings that multiply each other | `chains` |
+
+With a time limit, only round 1, hot paths and chains run. In the first large audit they found 51 of the 120 high findings with 57 agents, and the other three passes found 2 with 44. Round 1 and hot paths run side by side.
 
 The replies of a pass are in `<name>-replies`. New findings get their own second check, in `<name>-check` and `<name>-verdicts`. Merged results are in `report/`.
 

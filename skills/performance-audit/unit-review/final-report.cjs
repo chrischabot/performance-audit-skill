@@ -62,12 +62,18 @@ const STEP_LABELS = Object.freeze({
 
 const SKIP_DIRS = ["raw", "src", "node_modules", ".git", "plan", "agents", "apply"];
 
-const USAGE = "Usage: node final-report.cjs --out <audit dir> [--repo <checkout>] [--also <audit dir>]...";
+const USAGE =
+  "Usage: node final-report.cjs --out <audit dir> [--repo <checkout>] [--also <audit dir>]... [--note <gap>]...";
 
 /** @param {string[]} argv */
 function parseArgs(argv) {
-  const args = readArgs(argv, { values: ["--out", "--repo"], lists: ["--also"] });
-  const opts = { out: args.required("--out"), repo: args.value("--repo"), also: args.list("--also") };
+  const args = readArgs(argv, { values: ["--out", "--repo"], lists: ["--also", "--note"] });
+  const opts = {
+    out: args.required("--out"),
+    repo: args.value("--repo"),
+    also: args.list("--also"),
+    notes: args.list("--note"),
+  };
   const dirs = [opts.out, ...opts.also].map((d) => path.resolve(d));
   if (new Set(dirs).size !== dirs.length) throw new Error("--out and each --also must be different directories");
   return opts;
@@ -712,6 +718,7 @@ function build(opts) {
     buildSingle(opts.out, opts.repo),
     opts.also.map((d) => buildSingle(d, opts.repo)),
   );
+  merged.gaps.push(...opts.notes);
   const outDir = path.resolve(opts.out);
   const { files: _files, ...data } = merged;
   const baseline = buildCombinedBaseline(merged);

@@ -4,9 +4,13 @@
 /**
  * Checks the result of every optimisation batch and writes `apply-log.json` and `APPLY-REPORT.md`.
  *
- * The samples come from run-bench.cjs (results/<batch>.bench.json), or from the agent when no such file exists. This
- * script computes the change and decides whether it is above noise. A batch counts as kept only with that proof (or a hazard test), a real correctness command, and a recorded patch
- * whose files are exactly the files that the agent says it changed.
+ * The batches are usually proven together: the project was built, tested and measured once, with all changes in it. Then
+ * `results/all.json` has the test commands and the batches that were reverted, and every benchmark in
+ * `results/<name>.bench.json` counts for all batches: one must have improved, and none may be worse. A batch with a
+ * benchmark or a hazard test of its own is judged by that.
+ *
+ * This script decides from the samples of run-bench.cjs whether a change is above noise. A kept batch also needs a real
+ * test command and a recorded patch, whose files are the files of the batch or have a reason.
  */
 
 const fs = require("node:fs");
@@ -25,12 +29,13 @@ const vocab = require("../lib/vocabulary.cjs");
 /** @typedef {{ command: string; metric: string; unit: string; input_scale: string; before: number[]; after: number[]; direction: stats.Direction; deterministic: boolean }} Measurement */
 /** @typedef {Measurement & { result: stats.Comparison }} Measured */
 /** @typedef {{ command: string; before_result: string; after_result: string }} HazardProof */
-/** @typedef {{ proof: "benchmark"; measurement: Measured; side_effects: Measured[] } | { proof: "hazard-test"; hazard_proof: HazardProof; side_effects: Measured[] }} Proof */
+/** @typedef {{ proof: "benchmark"; measurement: Measured; side_effects: Measured[] } | { proof: "hazard-test"; hazard_proof: HazardProof; side_effects: Measured[] } | { proof: "together"; side_effects: Measured[] }} Proof */
 /** @typedef {{ added: boolean; location: string; description: string }} Guard */
 /** @typedef {{ batch_id: string; finding_ids: string[]; catalogue_ids: string[]; reason: string; risk_check: string }} CommonRecord */
-/** @typedef {CommonRecord & { status: "kept"; files_modified: string[]; other_files: { file: string; why: string }[]; patch: string | null; commands: string[]; guard: Guard | null; samples_from: string } & Proof} KeptRecord */
+/** @typedef {{ correctness: unknown; reverted: Record<string, string>; benchmarks: { name: string; measured: Measured[] }[]; problems: string[] }} Shared */
+/** @typedef {CommonRecord & { status: "kept"; not_fixed: { id: string; why: string }[]; files_modified: string[]; other_files: { file: string; why: string }[]; patch: string | null; commands: string[]; guard: Guard | null; samples_from: string } & Proof} KeptRecord */
 /** @typedef {KeptRecord | (CommonRecord & { status: Exclude<Status, "kept"> })} BatchRecord */
-/** @typedef {{ version: number; plan_id: string; plan: string; summary: Record<Status | "planned" | "recorded" | "guards_added" | "gaps", number>; batches: BatchRecord[]; gaps: string[]; warnings: string[] }} ApplyLog */
+/** @typedef {{ version: number; plan_id: string; plan: string; summary: Record<Status | "planned" | "recorded" | "findings_fixed" | "guards_added" | "gaps", number>; benchmarks: Shared["benchmarks"]; batches: BatchRecord[]; gaps: string[]; warnings: string[] }} ApplyLog */
 
 const EXIT_GAPS = 3;
 const STATUSES = /** @type {const} */ (["kept", "reverted", "deferred", "superseded"]);
@@ -197,18 +202,94 @@ function measuredSamples(planPath, batchId) {
 }
 
 /**
- * Checks one batch result. Collects every problem, so an agent can fix them in one pass.
- * @param {unknown} raw
+ * What is known about all batches together: `results/all.json`, and the benchmarks that are not of one batch.
+ * @param {ApplyPlan} plan
+ * @param {string} results
+ * @param {number} minChange
+ * @returns {Shared}
+ */
+function readShared(plan, results, minChange) {
+  const file = path.join(results, "all.json");
+  const raw = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+  if (!isRecord(raw)) throw new Error(`${file} is not a JSON object`);
+  const own = new Set(plan.batches.map((b) => `${b.batch_id}.bench.json`));
+  /** @type {string[]} */
+  const problems = [];
+  const names = fs.existsSync(results) ? fs.readdirSync(results).sort() : [];
+  const benchmarks = names
+    .filter((f) => f.endsWith(".bench.json") && !own.has(f))
+    .flatMap((f) => {
+      const name = f.slice(0, -".bench.json".length);
+      try {
+        const bench = JSON.parse(fs.readFileSync(path.join(results, f), "utf8"));
+        const series = [bench.measurement, ...(Array.isArray(bench.side_effects) ? bench.side_effects : [])];
+        return [{ name, measured: series.map((m, i) => readMeasurement(m, `metric ${i + 1}`, minChange)) }];
+      } catch (error) {
+        problems.push(`benchmark ${name}: ${messageOf(error)}`);
+        return [];
+      }
+    });
+  const all = benchmarks.flatMap(({ name, measured }) => measured.map((m) => ({ name, m })));
+  for (const { name, m } of all)
+    if (stats.mayBeWorse(m.result, m.direction) || (m.result.verdict === "improved" && stats.tailGotWorse(m)))
+      problems.push(
+        `benchmark ${name}: "${m.metric}" may be worse: ${changeText(m)}. Find the batch that causes it (restore half of them, build, measure again), or show with more --runs that it is noise`,
+      );
+  if (all.length && !all.some(({ m }) => m.result.verdict === "improved"))
+    problems.push("no benchmark of all batches together shows a gain above noise");
+  const reverted = Object.entries(isRecord(raw.reverted) ? raw.reverted : {});
+  return {
+    correctness: raw.correctness,
+    reverted: Object.fromEntries(reverted.map(([id, why]) => [id, text(why) || "no reason given"])),
+    benchmarks,
+    problems,
+  };
+}
+
+/**
+ * Turns the result of an agent that lists what it fixed and what not into one decision about the batch.
+ * @param {Json} raw
  * @param {ApplyBatch} expected
- * @param {{ planId: string; planPath: string; checkFiles: boolean; minChange?: number }} context
+ * @param {Shared} shared
+ * @param {string[]} errors
+ */
+function decide(raw, expected, shared, errors) {
+  const revertedWhy = shared.reverted[expected.batch_id];
+  if (revertedWhy !== undefined) return { raw: { status: "reverted", reason: revertedWhy }, notFixed: [] };
+  if (!Array.isArray(raw.fixed)) return { raw, notFixed: [] };
+  const fixed = texts(raw.fixed);
+  const skipped = Object.entries(isRecord(raw.skipped) ? raw.skipped : {});
+  const notFixed = skipped.map(([id, why]) => ({ id, why: text(why) || "no reason given" }));
+  const both = [...fixed, ...notFixed.map((s) => s.id)];
+  if (both.length !== new Set(both).size || !sameSet(both, expected.finding_ids))
+    errors.push(`each of ${expected.finding_ids.join(", ")} must be either in fixed or in skipped`);
+  const { finding_ids: _ids, ...rest } = raw;
+  return {
+    raw: {
+      ...rest,
+      status: fixed.length ? "kept" : "deferred",
+      reason: `${fixed.length} of ${expected.finding_ids.length} findings fixed`,
+      correctness: raw.correctness ?? shared.correctness,
+    },
+    notFixed,
+  };
+}
+
+/**
+ * Checks one batch result. Collects every problem, so an agent can fix them in one pass.
+ * @param {unknown} reply
+ * @param {ApplyBatch} expected
+ * @param {{ planId: string; planPath: string; checkFiles: boolean; shared: Shared; minChange?: number }} context
  * @returns {{ errors: string[]; warnings: string[]; record: BatchRecord | null }}
  */
-function validateBatchResult(raw, expected, { planId, planPath, checkFiles, minChange = 0.02 }) {
+function validateBatchResult(reply, expected, { planId, planPath, checkFiles, shared, minChange = 0.02 }) {
   /** @type {string[]} */
   const errors = [];
   /** @type {string[]} */
   const warnings = [];
-  if (!isRecord(raw)) return { errors: ["the result is not a JSON object"], warnings, record: null };
+  if (!isRecord(reply)) return { errors: ["the result is not a JSON object"], warnings, record: null };
+  /** @type {{ raw: Json; notFixed: { id: string; why: string }[] }} */
+  const { raw, notFixed } = decide(reply, expected, shared, errors);
 
   // The plan knows the IDs. A result may repeat them, and then they must agree: a file in the wrong place shows here.
   if (raw.batch_id !== undefined && raw.batch_id !== expected.batch_id)
@@ -228,18 +309,26 @@ function validateBatchResult(raw, expected, { planId, planPath, checkFiles, minC
 
   const common = {
     batch_id: expected.batch_id,
-    finding_ids: findingIds,
+    finding_ids: status === "kept" ? findingIds.filter((id) => !notFixed.some((s) => s.id === id)) : findingIds,
     catalogue_ids: checkIds,
     reason,
     risk_check: text(raw.risk_check),
   };
-  if (status !== "kept") return { errors, warnings, record: errors.length || !status ? null : { ...common, status } };
+  if (status !== "kept")
+    return {
+      errors,
+      warnings,
+      record:
+        errors.length || !status
+          ? null
+          : { ...common, reason: [reason, ...notFixed.map((s) => `${s.id}: ${s.why}`)].join("; "), status },
+    };
 
   const correctness = isRecord(raw.correctness) ? raw.correctness : {};
   const commands = texts(correctness.commands).filter((c) => !NOOP_COMMAND.test(c));
   if (correctness.passed !== true || !commands.length)
     errors.push(
-      "a kept batch needs correctness.passed = true and at least one real test command (true, :, echo do not count)",
+      "a kept batch needs correctness.passed = true and at least one real test command (true, :, echo do not count), in its own result or in results/all.json",
     );
 
   const guardRaw = isRecord(raw.regression_guard) ? raw.regression_guard : null;
@@ -248,7 +337,9 @@ function validateBatchResult(raw, expected, { planId, planPath, checkFiles, minC
     location: text(guardRaw.location),
     description: text(guardRaw.description),
   };
-  if (!guard?.added && !guard?.location)
+  const bench = measuredSamples(planPath, expected.batch_id);
+  const together = !bench && raw.proof === undefined && raw.measurement === undefined && shared.benchmarks.length > 0;
+  if (!together && !guard?.added && !guard?.location)
     warnings.push(
       `${expected.batch_id}: no regression guard was added, and no existing one is named in regression_guard.location (Part 1.13)`,
     );
@@ -278,7 +369,6 @@ function validateBatchResult(raw, expected, { planId, planPath, checkFiles, minC
     );
 
   try {
-    const bench = measuredSamples(planPath, expected.batch_id);
     const reported = Array.isArray(raw.side_effects) ? raw.side_effects : [];
     const measured = Array.isArray(bench?.side_effects) ? bench.side_effects : [];
     const evidence = bench
@@ -289,11 +379,14 @@ function validateBatchResult(raw, expected, { planId, planPath, checkFiles, minC
           side_effects: [...measured, ...reported],
         }
       : raw;
-    const proof = readProof(evidence, checkIds, minChange);
+    /** @type {Proof} */
+    const proof = together ? { proof: "together", side_effects: [] } : readProof(evidence, checkIds, minChange);
+    if (together && shared.problems.length) errors.push("the benchmarks of all batches together do not prove a gain");
     if (errors.length) return { errors, warnings, record: null };
     const kept = {
       ...common,
       status,
+      not_fixed: notFixed,
       files_modified: filesModified,
       other_files: otherFiles,
       patch: recorded?.patch ?? null,
@@ -316,14 +409,16 @@ function keptRow(b) {
   const files = b.files_modified.map(sanitize.codeSpan).join(", ").replace(/\|/g, "\\|");
   const guard = b.guard?.location || (b.guard?.added ? "yes" : "none");
   const proof =
-    b.proof === "benchmark"
-      ? [
-          b.measurement.metric,
-          `${short(b.measurement.result.before)} ${b.measurement.unit}`,
-          `${short(b.measurement.result.after)} ${b.measurement.unit}`,
-          percent(b.measurement.result.change),
-        ]
-      : ["hazard test", b.hazard_proof.before_result, b.hazard_proof.after_result, "hazard closed"];
+    b.proof === "together"
+      ? ["with the others", "", "", "see above"]
+      : b.proof === "benchmark"
+        ? [
+            b.measurement.metric,
+            `${short(b.measurement.result.before)} ${b.measurement.unit}`,
+            `${short(b.measurement.result.after)} ${b.measurement.unit}`,
+            percent(b.measurement.result.change),
+          ]
+        : ["hazard test", b.hazard_proof.before_result, b.hazard_proof.after_result, "hazard closed"];
   return `| ${sanitize.codeSpan(b.batch_id)} | ${cell(b.catalogue_ids.join(", "))} | ${files} | ${proof.map(cell).join(" | ")} | ${cell(guard)} |`;
 }
 
@@ -340,7 +435,7 @@ function keptDetail(b) {
       `- **Measured:** ${esc(m.metric)} ${changeText(m)} from ${m.before.length} and ${m.after.length} sample(s), ${b.samples_from === "run-bench" ? "measured by run-bench.cjs" : "as the agent reported them"}`,
     );
     lines.push(`- **Command:** ${sanitize.codeSpan(m.command)}${m.input_scale ? ` (${esc(m.input_scale)})` : ""}`);
-  } else {
+  } else if (b.proof === "hazard-test") {
     const h = b.hazard_proof;
     lines.push(`- **Hazard test:** ${sanitize.codeSpan(h.command)}: ${esc(h.before_result)} -> ${esc(h.after_result)}`);
   }
@@ -353,9 +448,38 @@ function keptDetail(b) {
       `- **Regression guard:** ${b.guard.added ? `added at ${sanitize.codeSpan(b.guard.location || "the test suite")}` : b.guard.location ? `already at ${sanitize.codeSpan(b.guard.location)}` : "proposed"}: ${esc(b.guard.description)}`,
     );
   for (const o of b.other_files) lines.push(`- **Also changed:** ${sanitize.codeSpan(o.file)}: ${esc(o.why)}`);
+  for (const s of b.not_fixed) lines.push(`- **Not fixed:** ${esc(s.id)}: ${esc(s.why)}`);
   if (b.patch) lines.push(`- **Undo:** ${sanitize.codeSpan(`git apply -R "${b.patch}"`)}`);
   lines.push(`- **Decision:** ${esc(b.reason)}`, "");
   return lines;
+}
+
+/** @param {Shared["benchmarks"]} benchmarks */
+function sharedTable(benchmarks) {
+  const rows = benchmarks.flatMap(({ name, measured }) =>
+    measured.map(({ metric, unit, result }) =>
+      [
+        name,
+        metric,
+        `${short(result.before)} ${unit}`,
+        `${short(result.after)} ${unit}`,
+        percent(result.change),
+        result.verdict,
+      ]
+        .map(cell)
+        .join(" | "),
+    ),
+  );
+  return [
+    "## Measured with all batches together",
+    "",
+    "These numbers belong to all changes as a whole. How much each batch adds is not known, and some changes may add nothing.",
+    "",
+    "| Benchmark | Metric | Before | After | Change | Result |",
+    "|-----------|--------|--------|-------|--------|--------|",
+    ...rows.map((row) => `| ${row} |`),
+    "",
+  ];
 }
 
 /** @param {ApplyLog} log */
@@ -365,6 +489,7 @@ function renderMarkdown(log) {
     "# Performance optimisation report",
     "",
     `- **Batches:** ${s.planned} planned, ${s.recorded} recorded: ${s.kept} kept, ${s.reverted} reverted, ${s.deferred} deferred, ${s.superseded} superseded`,
+    `- **Findings fixed:** ${s.findings_fixed}`,
     `- **Regression guards added:** ${s.guards_added}`,
     "",
   ];
@@ -375,6 +500,7 @@ function renderMarkdown(log) {
   section("Not accepted", log.gaps);
   section("Warnings", log.warnings);
 
+  if (log.benchmarks.length) lines.push(...sharedTable(log.benchmarks));
   const kept = log.batches.flatMap((b) => (b.status === "kept" ? [b] : []));
   lines.push(`## Kept (${kept.length})`, "");
   if (kept.length)
@@ -408,7 +534,10 @@ function record(opts) {
   const gaps = [];
   /** @type {string[]} */
   const warnings = [];
+  const shared = readShared(plan, opts.results, opts.minChange);
+  gaps.push(...shared.problems);
   const context = {
+    shared,
     planId: plan.plan_id,
     planPath: opts.plan,
     checkFiles: opts.repo !== null,
@@ -418,12 +547,13 @@ function record(opts) {
     const file = [".json", ".txt", ".md"]
       .map((ext) => path.join(opts.results, `${expected.batch_id}${ext}`))
       .find((f) => fs.existsSync(f));
-    if (!file) {
+    if (!file && shared.reverted[expected.batch_id] === undefined) {
       gaps.push(`${expected.batch_id}: no result file`);
       continue;
     }
     try {
-      const raw = extractObject(fs.readFileSync(file, "utf8"), "status", "applier");
+      const reply = file ? fs.readFileSync(file, "utf8") : "";
+      const raw = file ? extractObject(reply, /"status"\s*:/.test(reply) ? "status" : "fixed", "applier") : {};
       const checked = validateBatchResult(raw, expected, context);
       gaps.push(...checked.errors.map((e) => `${expected.batch_id}: ${e}`));
       warnings.push(...checked.warnings);
@@ -433,11 +563,18 @@ function record(opts) {
     }
   }
 
+  /** @type {Map<string, string[]>} */
+  const editors = new Map();
+  for (const b of batches.flatMap((x) => (x.status === "kept" && x.proof === "together" ? [x] : [])))
+    for (const file of b.files_modified) editors.set(file, [...(editors.get(file) ?? []), b.batch_id]);
+  for (const [file, ids] of editors)
+    if (ids.length > 1) warnings.push(`${ids.join(" and ")} both changed ${file}: they can only be undone together`);
+
   /** @param {Status} status */
   const count = (status) => batches.filter((b) => b.status === status).length;
   /** @type {ApplyLog} */
   const log = {
-    version: 3,
+    version: 4,
     plan_id: plan.plan_id,
     plan: opts.plan,
     summary: {
@@ -447,9 +584,11 @@ function record(opts) {
       reverted: count("reverted"),
       deferred: count("deferred"),
       superseded: count("superseded"),
+      findings_fixed: batches.reduce((n, b) => n + (b.status === "kept" ? b.finding_ids.length : 0), 0),
       guards_added: batches.filter((b) => b.status === "kept" && b.guard?.added).length,
       gaps: gaps.length,
     },
+    benchmarks: shared.benchmarks,
     batches,
     gaps,
     warnings,

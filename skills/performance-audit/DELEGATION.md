@@ -1,13 +1,13 @@
 # Delegation to subagents
 
-Every multi-agent workflow of this skill delegates work to independent agents: unit reviewers, second-check skeptics, cross-unit / hot-path / entry-point / variant / history / chain agents, six-phase lane hunters and verifiers, and Apply-mode batch executors. Start them as subagents of your session when your harness supports isolated subagents, or as separate agent processes via `delegate/run-agents.cjs`.
+Every multi-agent workflow of this skill delegates work to independent agents: unit reviewers, second-check skeptics, cross-unit / hot-path / entry-point / variant / history / chain agents, six-phase lane hunters and verifiers, and the agents that fix a batch in Apply mode. Start them as subagents of your session when your harness supports isolated subagents, or as separate agent processes via `delegate/run-agents.cjs`.
 
 Never do a delegated reviewer's or skeptic's work yourself when orchestrating a multi-agent audit. An agent that wrote a finding cannot serve as its independent second-check verifier.
 
 ## Ask the user first
 
 Before launching agents, tell the user:
-- the number of agents and parallelism (default 4 at a time);
+- the number of agents and parallelism (default 8 at a time);
 - the model and reasoning effort;
 - the time limit per agent and estimated wall time (`advise.cjs` prints this);
 - the directories the agents may read (and write, for Apply mode or six-phase scratch).
@@ -27,9 +27,10 @@ For all scan/review passes (unit review, diff review, second check, cross-unit, 
 
 ## Limits of Apply-mode agents
 
-Apply mode ([APPLY-OPTIMIZATIONS.md](APPLY-OPTIMIZATIONS.md)) intentionally edits target source and runs local tests/benchmarks:
-- Run **sequentially** (1 batch at a time — never edit the same repository from parallel apply agents!).
-- Give the apply agent write access ONLY to the repository and its `$OUT/apply/results/` output directory, and allow only local offline build/test/benchmark/profiler commands (no network calls, no production endpoints, no git push).
+Apply mode ([APPLY-OPTIMIZATIONS.md](APPLY-OPTIMIZATIONS.md)) edits source code:
+- Start all batches **at the same time**, one agent each. The plan gives no file to two agents. Never start two agents on one batch.
+- Use the sub-agents of your session: `run-agents.cjs` only starts agents that read.
+- Give an agent write access only to the repository and `$OUT/apply/results/`. It needs no network, no build of the whole project and no git command that changes something. You build, test and measure once at the end.
 
 ## Notes for each harness
 

@@ -1,10 +1,25 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Result of one optimisation batch",
-  "description": "record-apply.cjs takes the IDs from the plan, files_modified from the recorded patch, and measurement from results/<batch>.bench.json when they are left out.",
+  "description": "An agent of a plan with several batches reports fixed and skipped. A batch that was measured alone reports status and reason. record-apply.cjs takes the IDs from the plan, files_modified from the recorded patch, and measurement from results/<batch>.bench.json when they are left out.",
   "type": "object",
-  "required": ["status", "reason"],
+  "anyOf": [{ "required": ["fixed"] }, { "required": ["status", "reason"] }],
   "properties": {
+    "fixed": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "skipped": {
+      "type": "object",
+      "description": "Each finding of the batch that is not fixed, with the reason",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
     "plan_id": {
       "type": "string",
       "minLength": 1
@@ -120,6 +135,7 @@
     }
   },
   "if": {
+    "required": ["status"],
     "properties": {
       "status": {
         "const": "kept"

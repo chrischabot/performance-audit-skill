@@ -77,6 +77,7 @@ Gemini 4 Neon used the version of that morning on a C++ game of 1,590 files, in 
 - **Checks for the wrong kind of program.** 207 of 212 units got database checks and 88 got browser checks. With the same files the numbers are now 13 and 0.
 - **The agent wrote its own tools**: a benchmark script that alternates the versions, some 15 progress queries, and shell pipelines that a restart broke. `run-bench.cjs`, `status.cjs` and `run-audit.cjs` replace them.
 - **The estimate was wrong by a factor of three**: 1.6 hours became 5.2. It is recalibrated from this run.
+- **It took all day.** The audit read everything, for 5.2 hours. Then one agent went through 81 batches one at a time, with 84 builds, 159 test runs and 82 benchmarks in the first 4.4 hours, and other work had to wait for a quiet machine. Both now have a time limit of one hour. The audit starts with the files that are most likely to matter: in that repository, the part that 12 agents read in an hour held 65 of the 120 high findings. Fixing is done by several agents side by side, followed by one build, one test run and one benchmark. That run went over to working side by side itself, and most of its last 16 batches were edited in about 8 minutes.
 - **Prompts and reports were too large.** Measured on the data of that run:
 
 | Text | Before | After |

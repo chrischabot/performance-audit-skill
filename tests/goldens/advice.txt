@@ -1,7 +1,7 @@
 # Performance Audit Plan (apply)
 Repository: <out>/repo
 Scope: 9 reviewable files in 1 unit(s) | Profile: PERFORMANCE-PROFILE.md
-Estimated agents: 6 (~0.2 h at 4 parallel)
+Estimate: 6 agents (~0.1 h at 8 parallel)
 Signals: db=11, cache=0, async=9, net=0, llm=0, frontend=0, routes=3
 Part 1 tooling detected: test: npm test (node --test) (0 benchmark file(s))
 
@@ -12,7 +12,7 @@ Recommended steps:
   4. Compounding chain pass (conditional) (1 agent): Runs when second check yields >= 2 multiplier findings; traces multiplicative hot-path chains
   5. Second check of the cross-unit findings (1 agent): Independent skeptic checks of what the passes above add
   6. Final ranked report (0 agents): final-report.cjs -> FINAL-REPORT.md + final.json + combined baseline.json
-  7. Apply mode (measured batches) (1 agent): apply/plan-apply.cjs -> Part 1 baseline -> sequential test+benchmark-verified patches -> apply/record-apply.cjs
+  7. Apply mode (6 agents): Agents fix separate files at the same time, then one build, one test run and one benchmark for everything (about an hour)
 
 Warnings:
   - No benchmark files detected: reading code produces candidates only — plan to create minimal reproducible benchmarks (Part 1.2) before applying fixes.

@@ -2,7 +2,7 @@
 
 The rules, scales, and output fields shared across prompts of this skill. Each `## NAME` section below is one part. The scripts substitute each `{{NAME}}` via `perf-classes.cjs` (`withParts`), so one edit reaches every prompt. A test fails if the text of a part is duplicated verbatim in another prompt file.
 
-A JSON part is written inside a `json` code fence. A prompt can override fields: `{{FINDING {"file": "path of a file of this unit", "sources": null}}}` replaces `file`, removes `sources`, and keeps every other field. Scripts also substitute `{{MARKER}}`, `{{BUDGET}}`, `{{SEVERITIES}}`, `{{CONFIDENCES}}`, `{{TIERS}}`, and, in the apply prompt, `{{HAZARD_CHECKS}}`.
+A JSON part is written inside a `json` code fence. A prompt can override fields: `{{FINDING {"file": "path of a file of this unit", "sources": null}}}` replaces `file`, removes `sources`, and keeps every other field. Scripts also substitute `{{MARKER}}`, `{{BUDGET}}`, `{{SEVERITIES}}`, `{{CONFIDENCES}}`, `{{TIERS}}`, and, in the apply prompt, `{{MINUTES}}`.
 
 ## ROLE
 

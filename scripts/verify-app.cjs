@@ -66,7 +66,7 @@ function journey(out) {
   const audit = path.join(out, "audit");
   const at = (/** @type {string} */ rel) => path.join(audit, rel);
   fs.writeFileSync(path.join(out, "advice.txt"), step("advise", "advise.cjs", ["--repo", repo, "--request", "apply"]));
-  const whole = ["--repo", repo, "--out", audit, "--max-files", "4", ...STUB_AGENT];
+  const whole = ["--repo", repo, "--out", audit, "--max-files", "4", "--minutes", "0", ...STUB_AGENT];
   step("ask before the audit", "run-audit.cjs", whole, 4);
   step("audit", "run-audit.cjs", [...whole, "--yes"]);
   // An interrupted audit goes on where it stopped, and changes nothing that is done.
@@ -112,80 +112,82 @@ function journey(out) {
   );
   fs.writeFileSync(orders, original);
 
-  // Apply: keep one measured fix, revert one that did not work, defer one.
+  // Apply: every batch is edited, then everything is tested and measured once. One batch stays, one goes back, and one
+  // was not possible.
   const apply = path.join(out, "apply");
   const planFile = path.join(apply, "apply-plan.json");
   step("apply plan", "apply/plan-apply.cjs", ["--findings", at("final.json"), "--repo", repo, "--out", apply]);
   /** @type {import("../skills/performance-audit/lib/types").ApplyPlan} */
   const plan = JSON.parse(fs.readFileSync(planFile, "utf8"));
-  /** @param {string} batch @param {string} action @param {string[]} [more] */
-  const snapshot = (batch, action, more = []) =>
-    step(`${batch} ${action}`, "apply/snapshot.cjs", [
-      "--plan",
-      planFile,
-      "--batch",
-      batch,
-      "--repo",
-      repo,
-      "--action",
-      action,
-      ...more,
-    ]);
-  const [first, second, third] = plan.batches;
-  if (!first || !second || !third) throw new Error(`expected 3 batches, planned ${plan.batches.length}`);
-  /** @param {typeof first} batch @param {object} result */
-  const record = ({ batch_id }, result) =>
-    fs.writeFileSync(path.join(apply, "results", `${batch_id}.json`), JSON.stringify(result, null, 2));
+  const base = ["--plan", planFile, "--repo", repo];
+  /** @param {string} batch @param {string} action */
+  const snapshot = (batch, action) =>
+    step(`${action} ${batch}`, "apply/snapshot.cjs", [...base, "--batch", batch, "--action", action]);
+  /** @param {string} file */
+  const batchOf = (file) => {
+    const batch = plan.batches.find((b) => b.files.includes(file));
+    if (!batch) throw new Error(`no batch has ${file}`);
+    return batch;
+  };
+  const results = path.join(apply, "results");
+  /** @param {string} name @param {object} result */
+  const write = (name, result) => fs.writeFileSync(path.join(results, `${name}.json`), JSON.stringify(result, null, 2));
 
-  snapshot(first.batch_id, "save");
-  // The old version runs from a copy, so the two can alternate.
+  snapshot("all", "save");
   const old = path.join(out, "before");
   fs.cpSync(path.join(repo, "src"), path.join(old, "src"), { recursive: true });
+
+  const catalog = batchOf("src/catalog.js");
   fs.writeFileSync(path.join(repo, "src/catalog.js"), FIXED_CATALOG);
+  fs.mkdirSync(path.join(repo, "test"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "test/catalog.test.js"), CATALOG_TEST);
+  write(catalog.batch_id, {
+    fixed: catalog.finding_ids,
+    skipped: {},
+    other_files: { "test/catalog.test.js": "No test covered the order and the first-wins behaviour" },
+  });
+  const failed = batchOf("src/orders.js");
+  fs.appendFileSync(orders, "syntax error here\n");
+  fs.writeFileSync(path.join(repo, "join.js"), "");
+  write(failed.batch_id, {
+    fixed: failed.finding_ids,
+    skipped: {},
+    other_files: { "join.js": "Holds the joined query" },
+  });
+  const owner = batchOf("src/pricing.js");
+  write(owner.batch_id, {
+    fixed: [],
+    skipped: Object.fromEntries(owner.finding_ids.map((id) => [id, "The owner has to choose the cache size"])),
+  });
+  // Someone else works in the same checkout: nothing here may touch their files.
+  fs.writeFileSync(path.join(repo, "colleague.js"), "// new work\n");
+
+  const loads = () => spawnSync(process.execPath, ["--check", orders]).status === 0;
+  if (loads()) throw new Error("the bad fix should not load");
+  snapshot(failed.batch_id, "restore");
+  const env = withoutTestRunner();
+  const tested = spawnSync(process.execPath, ["--test", "test/catalog.test.js"], { cwd: repo, env });
   const bench = (/** @type {string} */ dir) => `"${process.execPath}" "${path.join(out, "bench.cjs")}" "${dir}"`;
   fs.writeFileSync(path.join(out, "bench.cjs"), BENCH);
   step("measure", "apply/run-bench.cjs", [
-    ...["--plan", planFile, "--batch", first.batch_id, "--repo", repo, "--runs", "6"],
-    ...["--before", bench(old), "--after", bench(repo), "--same-output", "/rows=\\d+/"],
-    ...["--metric", "dedupe=/time=([0-9.]+)/ms", "--input-scale", "20,000 distinct rows"],
+    ...[...base, "--name", "upload", "--before", bench(old), "--after", bench(repo)],
+    ...["--same-output", "/rows=\\d+/", "--metric", "dedupe=/time=([0-9.]+)/ms"],
+    ...["--input-scale", "20,000 distinct rows"],
   ]);
-  fs.mkdirSync(path.join(repo, "test"), { recursive: true });
-  fs.writeFileSync(path.join(repo, "test/catalog.test.js"), CATALOG_TEST);
-  const tested = spawnSync(process.execPath, ["--test", "test/catalog.test.js"], {
-    cwd: repo,
-    env: withoutTestRunner(),
+  snapshot("all", "patch");
+  write("all", {
+    correctness: {
+      commands: ["node --check src/orders.js", "node --test test/catalog.test.js"],
+      passed: loads() && tested.status === 0,
+    },
+    reverted: { [failed.batch_id]: "It did not load" },
   });
-  snapshot(first.batch_id, "patch", ["--extra", "test/catalog.test.js"]);
-  record(first, {
-    status: "kept",
-    correctness: { commands: ["node --test test/catalog.test.js"], passed: tested.status === 0 },
-    regression_guard: { added: true, location: "test/catalog.test.js", description: "order and first-wins behaviour" },
-    reason: "Linear instead of quadratic",
-  });
-
-  snapshot(second.batch_id, "save");
-  fs.appendFileSync(orders, "// an attempt that did not work\n");
-  fs.writeFileSync(path.join(repo, "scratch.js"), "");
-  // Someone else works in the same checkout: the revert may not touch their files.
-  fs.writeFileSync(path.join(repo, "colleague.js"), "// new work\n");
-  snapshot(second.batch_id, "restore", ["--extra", "scratch.js"]);
-  record(second, { status: "reverted", reason: "The join returned items in another order" });
-  record(third, { status: "deferred", reason: "The owner has to choose the cache size" });
-  step("apply report", "apply/record-apply.cjs", [
-    "--plan",
-    planFile,
-    "--results",
-    path.join(apply, "results"),
-    "--out",
-    apply,
-    "--repo",
-    repo,
-  ]);
+  step("apply report", "apply/record-apply.cjs", [...base, "--results", results, "--out", apply]);
 
   const changed = git("status", "--porcelain", "--untracked-files=all").trimEnd().split("\n").sort();
   if (changed.join() !== " M src/catalog.js,?? colleague.js,?? test/catalog.test.js")
     throw new Error(`only the kept batch and the colleague may leave changes, found: ${changed.join(", ")}`);
-  git("apply", "-R", "--check", path.join(apply, "patches", `${first.batch_id}.patch`));
+  git("apply", "-R", "--check", path.join(apply, "patches", `${catalog.batch_id}.patch`));
   fs.writeFileSync(path.join(out, "journey.json"), `${JSON.stringify(steps, null, 2)}\n`);
   return steps;
 }

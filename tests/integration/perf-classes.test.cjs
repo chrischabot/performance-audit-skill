@@ -311,7 +311,7 @@ describe("perf-classes check integrity and selection", () => {
     const parts = promptTemplates.promptParts(SKILL_DIR);
     for (const rel of ALL_PROMPTS) {
       const raw = fs.readFileSync(path.join(SKILL_DIR, rel), "utf8");
-      const out = promptTemplates.withParts(raw, { MARKER: "=== DATA ===", BUDGET: 12 }, SKILL_DIR);
+      const out = promptTemplates.withParts(raw, { MARKER: "=== DATA ===", BUDGET: 12, MINUTES: "" }, SKILL_DIR);
       const leftover = out.match(/\{\{[A-Z_]+[^}]*\}\}/g);
       assert.equal(leftover, null, `${rel} has unexpanded placeholders: ${JSON.stringify(leftover)}`);
 

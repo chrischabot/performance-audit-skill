@@ -15,7 +15,6 @@ const REPORTS = {
   "final-report.md": "audit/FINAL-REPORT.md",
   "diff-comment.md": "diff/comment.md",
   "status.txt": "status.txt",
-  "apply-instructions.md": "apply/INSTRUCTIONS.md",
   "apply-packet-a001.md": "apply/packets/a001.md",
   "apply-report.md": "apply/APPLY-REPORT.md",
 };
@@ -45,6 +44,6 @@ describe("the whole skill on one repository", () => {
       }
       assert.equal(actual, fs.readFileSync(file, "utf8"), golden);
     }
-    assert.equal(steps.length, 15);
+    assert.equal(steps.length, 14);
   });
 });

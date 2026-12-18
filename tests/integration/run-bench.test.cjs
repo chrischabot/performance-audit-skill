@@ -51,7 +51,7 @@ console.log("queries=" + count + " result=" + result);`,
     const short = ["--runs", "5", "--warmup", "0"];
     const same = bench("a002", "--before", command("B", 7), "--after", command("A", 7), ...queries, ...short);
     assert.equal(same.status, 3);
-    assert.match(same.stdout, /noise[\s\S]*Revert the batch/);
+    assert.match(same.stdout, /noise[\s\S]*no clear change here/);
     const swapped = ["--metric", "result=/result=(\\d+)/"];
     const worse = bench(
       "a002",

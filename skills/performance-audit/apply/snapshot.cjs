@@ -3,7 +3,9 @@
 
 /**
  * Saves the working tree before an optimisation batch, puts the files of the batch back when it is reverted, and
- * records a patch when it is kept.
+ * records a patch when it is kept. `--batch all` does it for every batch of the plan.
+ *
+ * The files of a batch are its files in the plan, the `other_files` of its result, and those named with --extra.
  *
  * Other people and agents can work in the same checkout during a batch. So `restore` and `patch` touch only the files
  * of the batch and those named with --extra, and list every other path that changed since the save. With --all,
@@ -26,6 +28,7 @@ const { gitTarget, rethrowRefused } = require("../lib/safe-git.cjs");
 /** @typedef {{ plan: string; batch: string; repo: string; extra: string[]; all?: boolean }} SnapshotOptions */
 
 const ACTIONS = /** @type {const} */ (["save", "restore", "patch"]);
+const ALL_BATCHES = "all";
 const GIT_BUFFER = { maxBuffer: 256 * 1024 * 1024 };
 
 /** @param {string[]} argv */
@@ -241,12 +244,25 @@ function removeEmptyParents(repo, rel) {
 }
 
 /**
+ * The files outside the plan that the result of the batch says it changed.
+ * @param {SnapshotOptions} opts
+ * @returns {string[]}
+ */
+function declaredFiles(opts) {
+  const file = path.join(path.dirname(opts.plan), "results", `${opts.batch}.json`);
+  if (!fs.existsSync(file)) return [];
+  const { other_files: others } = JSON.parse(fs.readFileSync(file, "utf8"));
+  return others && typeof others === "object" ? Object.keys(others) : [];
+}
+
+/**
  * The paths that belong to the batch, and the paths outside it that changed since the save.
  * @param {SnapshotOptions} opts
  * @param {Manifest} manifest
  */
 function batchScope(opts, manifest) {
-  const own = new Set([...manifest.batch_files, ...opts.extra.map((f) => safePath(opts.repo, f))]);
+  const named = [...declaredFiles(opts), ...opts.extra].map((f) => safePath(opts.repo, f));
+  const own = new Set([...manifest.batch_files, ...named]);
   const state = manifest.is_git ? gitState(opts.repo) : null;
   const seen = new Set([...Object.keys(manifest.files), ...(state?.dirty ?? []), ...(state?.untracked ?? [])]);
   const others = [...seen].filter((rel) => {
@@ -461,6 +477,24 @@ function reportOthers(others) {
 
 /** @param {ReturnType<typeof parseArgs>} opts */
 function run(opts) {
+  if (opts.batch !== ALL_BATCHES) {
+    reportOthers(runBatch(opts));
+    return 0;
+  }
+  if (opts.extra.length) throw new Error("--extra belongs to one batch: name the file in other_files of its result");
+  /** @type {import("../lib/types").ApplyPlan} */
+  const plan = JSON.parse(fs.readFileSync(opts.plan, "utf8"));
+  // A path that one batch left alone can belong to another one.
+  const others = plan.batches.map((b) => runBatch({ ...opts, batch: b.batch_id }));
+  reportOthers((others[0] ?? []).filter((rel) => others.every((list) => list.includes(rel))));
+  return 0;
+}
+
+/**
+ * @param {ReturnType<typeof parseArgs>} opts
+ * @returns {string[]} the paths that changed since the save and do not belong to the batch
+ */
+function runBatch(opts) {
   if (opts.action === "save") {
     const { saved, isGit } = saveSnapshot(opts);
     process.stdout.write(`snapshot (save ${opts.batch}): saved ${saved} path(s)\n`);
@@ -468,24 +502,24 @@ function run(opts) {
       process.stderr.write(
         "snapshot: warning: not a git checkout: only the files of the batch and --extra paths can be restored\n",
       );
-  } else if (opts.action === "restore") {
+    return [];
+  }
+  if (opts.action === "restore") {
     const { restored, removed, others } = restoreSnapshot(opts);
     process.stdout.write(
       `snapshot (restore ${opts.batch}): restored ${restored.length} path(s), removed ${removed.length}; ${opts.all ? "the working tree is" : "the files of the batch are"} as at save\n`,
     );
-    reportOthers(others);
-  } else {
-    const { patchFile, changedFiles, others } = savePatch(opts);
-    process.stdout.write(`snapshot (patch ${opts.batch}): ${changedFiles.length} changed file(s) -> ${patchFile}\n`);
-    reportOthers(others);
+    return others;
   }
-  return 0;
+  const { patchFile, changedFiles, others } = savePatch(opts);
+  process.stdout.write(`snapshot (patch ${opts.batch}): ${changedFiles.length} changed file(s) -> ${patchFile}\n`);
+  return others;
 }
 
 const main = cliMain({
   name: "snapshot",
   usage:
-    "Usage: node snapshot.cjs --plan <apply-plan.json> --batch <a001> --repo <dir> --action save|restore|patch [--extra <relpath>]... [--all]",
+    "Usage: node snapshot.cjs --plan <apply-plan.json> --batch <a001>|all --repo <dir> --action save|restore|patch [--extra <relpath>]... [--all]",
   parse: parseArgs,
   run,
 });

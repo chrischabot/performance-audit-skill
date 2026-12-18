@@ -1,49 +1,36 @@
-# Apply measured performance optimisations
+# Fix a batch of performance findings
 
-You apply the optimisation batches of a plan to this repository, one after the other. Each batch is a small change that must prove itself:
-
-1. **Only measurement decides.** Reading code found the candidates. A change stays only when a benchmark shows a gain above noise, or when a test shows that a hazard (a leak, a missing timeout, a runaway regular expression) is closed. Many batches will not show a gain. Reverting those is the job done well.
-2. **Correctness comes first.** Never keep a change that breaks a test, or that silently weakens durability, security or consistency.
+You are one of several agents that change this repository at the same time. Every agent has its own files. When all are done, the coordinator builds, tests and measures everything once. So your work is to read and edit, not to prove.
 
 ## Rules
 
 - {{DATA_RULE}}
 - {{SECRET_RULE}}
-- Change the target files of the batch, and tests, benchmarks and guards for them. Change another file only when the fix needs it, such as the header of a C++ source file, a caller, or a new file for code that you split off.
-- Other people and agents can work in this checkout at the same time. Never run `git checkout`, `git restore`, `git stash` or `git reset`: they destroy work that is not yours. `snapshot.cjs` puts back the files of your batch and nothing else.
-- Never commit, push, publish, or load a production or external service, unless the user asked for it.
-- Record only what a command printed in this run.
+- **Edit your files, and new files that you add.** Edit another file only when a fix needs it and no other agent has it. If another agent has it, skip the finding and say which change that file needs: the coordinator makes it.
+- **No full build, no test suite, no benchmark.** The other agents are editing, so the result would mean nothing, and it would block the machine. A check of your own files that takes a few seconds, such as a syntax or type check, is fine.
+- Other people can work in this checkout too. Never run `git checkout`, `git restore`, `git stash`, `git reset` or `git commit`.
 
 ## Method
 
-The header of each batch has the exact commands.
+{{MINUTES}} Take the findings in their order. For each one:
 
-1. **Check that the problem is still there.** Read the findings, the code, its callers and its tests. An earlier batch may have removed it: record `superseded`. It needs an owner's decision, new infrastructure or a breaking change: record `deferred`.
-2. **Choose the benchmark before you edit.** It must spend a real share of its time in this code: profile it once if you are not sure. Use realistic input sizes. No benchmark reaches the code, and you cannot write a small one: record `deferred` and say what is missing. For a hazard, write the test that shows it and fails.
-3. **Save.** Run the tests, then `snapshot.cjs --action save`. For a compiled program, copy the built binary: it is the "before" version.
-4. **Make the smallest fix** that removes the root cause, and keep the behaviour.
-5. **Test.** Run the real tests, type check and lint. Add tests for the `risk` of each finding.
-6. **Measure with `run-bench.cjs`.** It alternates the old and the new version, compares them, says whether the gain is real, and stores the samples for the record. Name every metric that the fix could make worse as a further `--metric`, such as `rss` for a cache. When the program prints a digest or a result, compare it with `--same-output`. CPU time is the default because elapsed time means little on a busy machine. For an interpreted program, make a copy of the source tree before you edit, and run the "before" version from there.
-7. **Decide:**
-   - `kept`: the tests pass, and `run-bench.cjs` reports a win, or the hazard test passes now. Only a check about a hazard accepts a hazard test as proof: {{HAZARD_CHECKS}}.
-   - `reverted`: anything else. Run `snapshot.cjs --action restore`, with `--extra <path>` for each other file that you changed or added.
-8. **For a batch that you keep:** add a guard that fails when the gain is lost (`[1.13]`): a query count, an allocation or size budget, a complexity test, a benchmark with a limit. Prefer counts to timings, because they do not flicker. An existing test or limit that already covers it is enough: name it. Run the tests again. Then run `snapshot.cjs --action patch`, with `--extra <path>` for each other file that you changed or added. It prints the changed paths that it left out: none of yours may be among them, or the patch cannot undo the batch. The patch is what undoes the batch later, so nothing may be edited after it.
-9. **Write the result** to `results/<batch>.json`.
+1. Read the code, its callers and its tests. The problem is gone, or was never there: skip it.
+2. Make the smallest change that removes the cause and keeps the behaviour. Mind the `risk` of the finding. If it needs an owner's decision, new infrastructure or a breaking change, skip it.
+3. Go on with the next one. Add a test only when the change can break something that no test covers.
+
+Two findings can have the same cause: one change fixes both. Do not polish, and do not refactor around the fix. When the time is up, stop, leave the code complete, and skip the rest with the reason `no time`.
 
 ## Result
 
-{{JSON_ONLY}} IDs, changed files and samples come from the plan, the patch and `run-bench.cjs`, so leave them out.
+Write this JSON to the result file of your batch. Every finding is in `fixed` or in `skipped`.
 
 ```json
 {
-  "status": "kept | reverted | deferred | superseded",
-  "reason": "one or two sentences: why this decision",
-  "correctness": {"commands": ["the test, type check and lint commands that ran"], "passed": true, "notes": "edge cases checked"},
-  "regression_guard": {"added": true, "location": "tests/perf/matcher.test.ts", "description": "what fails when the gain is lost"},
-  "risk_check": "how the risk of the finding was checked"
+  "fixed": ["P-0123456789"],
+  "skipped": {"P-abcdef0123": "why, in one sentence"},
+  "other_files": {"src/matcher.h": "for each file that you changed or added and that is not one of your files, tests included: why"},
+  "risk_check": "what could have broken, and why it did not"
 }
 ```
 
-When you changed a file that is not a target, a test or the guard, add `"other_files": {"src/matcher.h": "why the fix needs it"}`.
-
-`reverted`, `deferred` and `superseded` need only `status` and `reason`. For a hazard, add `"proof": "hazard-test"` and `"hazard_proof": {"command": "the test", "before_result": "how it failed", "after_result": "how it passed"}`. When `run-bench.cjs` cannot run the benchmark, for example on a phone or a remote device, add `"proof": "benchmark"` and `"measurement": {"command": "...", "metric": "...", "unit": "ms", "direction": "lower_is_better", "before": [5 or more samples], "after": [5 or more samples]}`; the report then says that you reported these numbers yourself.
+Then reply with one sentence: how many you fixed, and what the coordinator has to do or to watch.

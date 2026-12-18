@@ -131,6 +131,8 @@ export interface Checkout {
   lfs_pointers?: number;
   /** Files left out by --hot-only. */
   cold?: number;
+  /** Files left out by --max-units: the time limit of the audit. */
+  later?: number;
   shallow?: boolean;
 }
 
@@ -331,7 +333,6 @@ export interface CodedError extends Error {
 export interface ApplyBatch {
   batch_id: string;
   files: string[];
-  root_cause?: string;
   top_tier: ImpactTier;
   top_severity: Severity;
   catalogue_ids: string[];

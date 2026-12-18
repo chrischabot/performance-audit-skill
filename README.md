@@ -1,6 +1,6 @@
 # performance-audit-skill
 
-A coding-agent skill that finds performance and efficiency bottlenecks across a codebase, reviews pull requests for regressions, and applies verified fixes one measured batch at a time.
+A coding-agent skill that finds performance and efficiency bottlenecks across a codebase, reviews pull requests for regressions, and fixes the most important ones in one go, with a measured before and after.
 
 ## Why
 
@@ -8,13 +8,15 @@ Asking an agent to "make this codebase faster" usually fails in predictable ways
 
 - It micro-optimises cold code while missing an N+1 query, an O(n²) loop, or a lock held across I/O.
 - It reads one file at a time, missing duplicate parsing across layers, missing cache invalidation in another module, or an outer loop calling an expensive helper.
-- It bundles ten speculative edits into one diff without a baseline, making it impossible to know what helped, what regressed tail latency, or what quietly traded away correctness.
+- It changes things without a baseline, so nobody knows whether anything got faster, or what quietly traded away correctness.
+- Or it goes to the other extreme: it builds, tests and measures after every small edit, and takes days.
 - It leaves nothing behind to stop the same regression from returning in the next pull request.
 
-This skill replaces ad-hoc guesses with a repeatable workflow built around two rules:
+This skill replaces ad-hoc guesses with a repeatable workflow built around three rules:
 
-1. **Reading code produces candidates; measurement produces findings.** Static review surfaces ranked, source-grounded leads. Before any code changes land, you establish a reproducible baseline and verify each fix against it — reverting anything that fails tests or falls inside measurement noise.
-2. **Work in order of leverage (Amdahl's law).** Fix architecture, unnecessary work, algorithms, and data structures first (orders of magnitude), then database, network, caching, and I/O (multiples), then memory, concurrency, runtime/LLM usage, and startup footprint (large percentages). Hardware-level CPU tuning stays off by default until higher-leverage issues are gone and profiling proves a loop is hot.
+1. **Reading code produces candidates; measurement produces findings.** Static review surfaces ranked, source-grounded leads. The old version is kept, all fixes are made, and then the two are compared once: tests must pass, something must be faster beyond noise, and nothing may be slower.
+2. **Finish in a set time.** An audit takes an hour, and so does fixing, unless you say otherwise. Both start with what matters most, and say what they left out.
+3. **Work in order of leverage (Amdahl's law).** Fix architecture, unnecessary work, algorithms, and data structures first (orders of magnitude), then database, network, caching, and I/O (multiples), then memory, concurrency, runtime/LLM usage, and startup footprint (large percentages). Hardware-level CPU tuning stays off by default until higher-leverage issues are gone and profiling proves a loop is hot.
 
 ## What it does
 
@@ -35,7 +37,7 @@ Every finding carries five required facts so you can judge whether it is worth a
 | **Diff review** | Reviewing a PR, branch, or uncommitted diff (locally or in CI) | Pass/fail gate, Markdown PR comment, SARIF, GitLab Code Quality, and optional second check. |
 | **Full codebase scan** | Auditing a repository or subsystem end to end (read-only) | `FINAL-REPORT.md`, `final.json`, `baseline.json`, and SARIF. |
 | **Deep lane audit** | Exhaustive domain-by-domain coverage with a deterministic ledger and local benchmark checks | `coverage-ledger.json`, schema-validated `findings.json`, `REPORT.md`, `FINDINGS-DETAIL.md`, `NEEDS-VALIDATION.md`. |
-| **Apply mode** | Implementing fixes from a completed scan | Small measured batches: each one is kept with proof and a guard, or reverted. `APPLY-REPORT.md`. |
+| **Apply mode** | Implementing fixes from a completed scan | Agents fix separate files side by side, then one build, test run and benchmark for everything. `APPLY-REPORT.md`, with an undo for each batch. |
 
 ### What it checks
 
@@ -63,10 +65,10 @@ Core checks (algorithms, data structures, and removing unnecessary work) run on 
 
 `run-audit.cjs` runs the whole scan with one command, and resumes when it is interrupted. `status.cjs` says how far it is and what it knows about a file.
 
-1. **Plan.** The files are split into units of about 12. Each packet gets the checks that fit its code: a Rust worker gets locking checks, an API with an ORM gets database checks. With `--hot-only`, only the hot paths of your performance profile are read.
+1. **Plan.** The most important files that can be read in the time limit (`--minutes`, 60 by default) are split into units of about 12. A file ranks high when it changes often, many files use it, it loops, or your performance profile calls it hot. Each packet gets the checks that fit its code: a Rust worker gets locking checks, an API with an ORM gets database checks.
 2. **Review.** One read-only agent reads each unit completely.
 3. **Second check.** Fresh agents try to disprove every finding: `confirmed`, `multiplier`, `refuted`, `negligible` or `unclear`.
-4. **Cross-unit passes.** They answer what a unit could not decide, follow requests from end to end, compare entry points with their peers, and look for more places like past fixes and confirmed findings.
+4. **Cross-unit passes.** They answer what a unit could not decide, follow requests from end to end, and find problems that multiply each other. Without a time limit they also compare entry points with their peers, and look for more places like past fixes and confirmed findings.
 5. **Report.** One ranked `FINAL-REPORT.md`, with every detail in `final.json`.
 
 The saved `baseline.json` feeds both **diff review** (PRs only report regressions introduced, reopened, or amplified by the change) and **incremental audits** (`--baseline --stale-only` re-reviews only units whose files changed).
@@ -75,9 +77,10 @@ The saved `baseline.json` feeds both **diff review** (PRs only report regression
 
 Apply mode runs **only when you explicitly ask for edits**:
 
-1. **Plan** (`plan-apply.cjs`). Confirmed findings become small batches: highest severity first, then hot paths, then leverage. `--exclude` leaves out files that someone else is working on.
-2. **Change and measure** (`snapshot.cjs`, `run-bench.cjs`). The agent makes the smallest fix and runs the tests. `run-bench.cjs` alternates the old and the new version and says whether the gain is real. No gain: the files of the batch go back to what they were, and nobody else's work in the checkout is touched.
-3. **Record** (`record-apply.cjs`). A script decides from the samples, not from what the agent says: the gain must be above noise (p < 0.01 and at least 2%), the slowest runs and the side effects may not get worse, and a real test must pass. `APPLY-REPORT.md` has a one-line undo for each batch.
+1. **Plan** (`plan-apply.cjs`). The confirmed findings that fit into the time are divided over about six agents, the most severe first. No two agents share a file. `--exclude` leaves out files that someone else is working on.
+2. **Fix.** All agents edit at the same time. They only read and edit, so your machine stays free.
+3. **Build, test and measure once** (`run-bench.cjs`). It alternates the old and the new version and says whether the gain is real. When something breaks, `snapshot.cjs` takes back one batch, and nobody else's work in the checkout is touched.
+4. **Report** (`record-apply.cjs`). A script decides from the samples, not from what the agent says: the gain must be above noise (p < 0.01 and at least 2%), nothing measured may get worse, and real tests must pass. `APPLY-REPORT.md` has a one-line undo for each batch.
 
 For isolated runs (especially deep profiling or Apply-mode benchmarks), see [`containers/README.md`](containers/README.md).
 
@@ -130,7 +133,7 @@ write a PERFORMANCE-PROFILE.md file for this repository
 ```
 
 ```text
-scan this codebase for performance bottlenecks and apply the confirmed Tier 1 and Tier 2 wins with before/after benchmarks and regression guards
+scan this codebase for performance bottlenecks and fix the most important ones. You have two hours
 ```
 
 ### Running the scripts directly
@@ -139,15 +142,15 @@ scan this codebase for performance bottlenecks and apply the confirmed Tier 1 an
 SKILL=~/Projects/performance-audit-skill/skills/performance-audit
 OUT=~/perf-audits/my-project
 
-# Estimate the agents and the hours
+# What fits into an hour, and what everything would cost
 node "$SKILL/advise.cjs" --repo .
 
-# Audit, and look how far it is
-node "$SKILL/run-audit.cjs" --repo . --out "$OUT" --harness claude --model <model> --yes
+# Audit for an hour, and look how far it is
+node "$SKILL/run-audit.cjs" --repo . --out "$OUT" --harness claude --model <model> --minutes 60 --yes
 node "$SKILL/status.cjs" --out "$OUT"
 
-# Apply the confirmed findings, one measured batch at a time
-node "$SKILL/apply/plan-apply.cjs" --findings "$OUT/final.json" --repo . --out "$OUT/apply"
+# Plan an hour of fixes for six agents
+node "$SKILL/apply/plan-apply.cjs" --findings "$OUT/final.json" --repo . --out "$OUT/apply" --minutes 60 --parallel 6
 ```
 
 ### Working on the skill itself

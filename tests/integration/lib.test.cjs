@@ -52,7 +52,7 @@ describe("cli", () => {
     bad(["--out", "--yes"], parsed, /--out needs a value/);
     bad([], (a) => a.required("--out"), /--out is required/);
     bad(["--out", ""], (a) => a.required("--out"), /--out is required/);
-    for (const n of ["0", "-1", "1.5", "1e3", "x", "1234567890"])
+    for (const n of ["0", "-1", "1.5", "1e3", "x", "1234567890123"])
       bad(["--n", n], (a) => a.integer("--n", 1), /--n must be a positive integer/);
     assert.equal(readArgs(["--n", "0"], spec).integer("--n", 1, 0), 0);
     assert.equal(readArgs(["--n", "123456789"], spec).integer("--n", 1), 123456789);

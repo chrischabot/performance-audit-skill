@@ -82,7 +82,7 @@ function readArgs(argv, { values = [], lists = [], flags = [], positionals: maxP
     integer(name, fallback, min = 1) {
       const text = single.get(name);
       if (text === undefined) return fallback;
-      if (!/^\d{1,9}$/.test(text) || Number(text) < min)
+      if (!/^\d{1,12}$/.test(text) || Number(text) < min)
         throw new Error(`${name} must be ${min === 0 ? "a non-negative" : "a positive"} integer`);
       return Number(text);
     },
@@ -100,24 +100,72 @@ function readArgs(argv, { values = [], lists = [], flags = [], positionals: maxP
 }
 
 /**
+ * @template T
+ * @typedef {{ name: string; usage: string; parse: (argv: string[]) => T }} Script
+ */
+
+/**
+ * The options, or the exit status when there is nothing to run: the user asked for help, or an option is wrong.
+ * @template T
+ * @param {Script<T>} script
+ * @param {string[]} argv
+ * @returns {{ opts: T } | { exit: number }}
+ */
+function start({ name, usage, parse }, argv) {
+  if (argv.includes("--help") || argv.includes("-h")) {
+    process.stdout.write(`${usage.trim()}\n`);
+    return { exit: 0 };
+  }
+  try {
+    return { opts: parse(argv) };
+  } catch (error) {
+    return { exit: failed(name, error) };
+  }
+}
+
+/**
+ * @param {string} name
+ * @param {unknown} error
+ */
+function failed(name, error) {
+  process.stderr.write(`${name}: ${messageOf(error)}\n`);
+  return EXIT_USAGE;
+}
+
+/**
  * Builds the `main` of a script. `run` returns the exit status; anything it throws is reported on one line.
  * @template T
- * @param {{ name: string; usage: string; parse: (argv: string[]) => T; run: (opts: T) => number }} script
+ * @param {Script<T> & { run: (opts: T) => number }} script
  * @returns {(argv?: string[]) => number}
  */
-function cliMain({ name, usage, parse, run }) {
+function cliMain(script) {
   return (argv = process.argv.slice(2)) => {
-    if (argv.includes("--help") || argv.includes("-h")) {
-      process.stdout.write(`${usage.trim()}\n`);
-      return 0;
-    }
+    const started = start(script, argv);
+    if ("exit" in started) return started.exit;
     try {
-      return run(parse(argv));
+      return script.run(started.opts);
     } catch (error) {
-      process.stderr.write(`${name}: ${messageOf(error)}\n`);
-      return EXIT_USAGE;
+      return failed(script.name, error);
     }
   };
 }
 
-module.exports = { cliMain, readArgs };
+/**
+ * Like cliMain, for a script that waits for other processes.
+ * @template T
+ * @param {Script<T> & { run: (opts: T) => Promise<number> }} script
+ * @returns {(argv?: string[]) => Promise<number>}
+ */
+function cliMainAsync(script) {
+  return async (argv = process.argv.slice(2)) => {
+    const started = start(script, argv);
+    if ("exit" in started) return started.exit;
+    try {
+      return await script.run(started.opts);
+    } catch (error) {
+      return failed(script.name, error);
+    }
+  };
+}
+
+module.exports = { cliMain, cliMainAsync, readArgs };

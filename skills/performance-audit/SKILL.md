@@ -5,7 +5,7 @@ description: Performance and efficiency auditing and measured optimisation for c
 
 # Performance Audit
 
-Find real performance and efficiency bottlenecks across a codebase, prove which ones matter under production workloads, and — when asked — apply the highest-leverage fixes one measured batch at a time with regression guards.
+Find real performance and efficiency bottlenecks across a codebase, prove which ones matter under production workloads, and — when asked — fix the most important ones in one go: agents edit side by side, then everything is built, tested and measured once.
 
 Two principles hold in every mode ([MEASUREMENT-AND-METHOD.md](MEASUREMENT-AND-METHOD.md)):
 
@@ -23,9 +23,11 @@ Two principles hold in every mode ([MEASUREMENT-AND-METHOD.md](MEASUREMENT-AND-M
 | An answer about one function, query or trace | Read the check files that fit, and the code. Write no files. | 1 agent |
 | A review of a branch, pull request or uncommitted change | [DIFF-REVIEW.md](DIFF-REVIEW.md) | 1 or 2 agents |
 | A performance profile of the repository | [PERFORMANCE-PROFILE.md](PERFORMANCE-PROFILE.md) | 1 agent |
-| An audit of the codebase | [UNIT-REVIEW.md](UNIT-REVIEW.md). Run `advise.cjs` first: it estimates agents and hours | about 2 agents for 12 files |
-| Faster code | An audit of the hot paths (`--hot-only`), then [APPLY-OPTIMIZATIONS.md](APPLY-OPTIMIZATIONS.md) | the audit, then one batch at a time |
+| An audit of the codebase | [UNIT-REVIEW.md](UNIT-REVIEW.md): the most important code that fits into the time | 1 hour |
+| Faster code | The audit above, then [APPLY-OPTIMIZATIONS.md](APPLY-OPTIMIZATIONS.md) | 1 hour each |
 | Proof that every kind of problem was looked for | The six-phase audit: [RECONNAISSANCE.md](RECONNAISSANCE.md), [HUNTING.md](HUNTING.md), [VALIDATION-AND-REPORTING.md](VALIDATION-AND-REPORTING.md) | about 4 agents for 12 files |
+
+**Keep to the time.** An audit and Apply mode take an hour each by default, and start with what matters most. Pass the time that the user gives with `--minutes`. When it is up, finish with what you have and say what is left. Go on, or read everything (`--minutes 0`, many hours), only when the user asks. The machine belongs to the user: build, test and measure once at the end, not after each change, and say when you need it for yourself.
 
 **Measure first when you can.** If the repository has a benchmark or a production profile, run it or read it before you start an audit. It says in minutes which code matters. Reading alone finds hundreds of things that are true and make no difference.
 
@@ -65,6 +67,6 @@ Everything here only reads, except Apply mode. Edit source code only when the us
 
 - Tuning CPU details (Part 5) before the design, the queries and the allocations are right.
 - Reporting an average and leaving out p99 (`1.9`).
-- Putting ten changes into one measurement, so that a loss hides behind a win.
+- Building, testing and measuring after every small change. Do it once for all, and search for the culprit only when the result is bad.
 - Adding a cache without a bound (`9.3`), an invalidation rule (`9.4`) and protection against a stampede (`9.2`), or to cover up a bad algorithm (`9.10`).
 - Running work in parallel without a limit (`6.8`).

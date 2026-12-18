@@ -29,6 +29,7 @@ const { isRecord } = agentReply;
  * @property {string[]} only
  * @property {number} parallel
  * @property {number} timeout seconds
+ * @property {number} until no agent starts after this time, in milliseconds since 1970; 0: no limit
  * @property {number} retries
  * @property {boolean} yes
  */
