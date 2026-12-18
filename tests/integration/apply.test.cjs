@@ -293,14 +293,16 @@ describe("apply pipeline: plan-apply, snapshot, and record-apply", () => {
         repo,
         "--out",
         applyDir,
+        "--min-severity",
+        "medium",
         "--minutes",
-        "8",
+        "6",
         "--parallel",
         "2",
       ]);
       assert.equal(plannedCli.status, 0, plannedCli.stderr);
       const plan = JSON.parse(fs.readFileSync(path.join(applyDir, "apply-plan.json"), "utf8"));
-      // Eight minutes leave room for two findings for each of the two agents. The critical one comes first, and the
+      // Six minutes leave room for two findings for each of the two agents. The critical one comes first, and the
       // compiler setting (5.8) is not left out with the rest of Part 5.
       assert.equal(plan.batches.length, 2);
       assert.deepEqual(plan.batches[0].finding_ids, ["P-crit", "P-58"]);
@@ -310,7 +312,7 @@ describe("apply pipeline: plan-apply, snapshot, and record-apply", () => {
       // Skipped must account for P-53 (Part 5 micro), P-cond (holds_if), AND P-extra (no time)!
       assert.ok(plan.skipped.some((s) => s.id === "P-53" && /Part 5/.test(s.reason)));
       assert.ok(plan.skipped.some((s) => s.id === "P-cond" && /holds_if/.test(s.reason)));
-      assert.ok(plan.skipped.some((s) => s.id === "P-extra" && /does not fit into --minutes 8/.test(s.reason)));
+      assert.ok(plan.skipped.some((s) => s.id === "P-extra" && /does not fit into --minutes 6/.test(s.reason)));
       assert.equal(plan.summary.planned_findings + plan.summary.skipped, plan.summary.total_input);
 
       // Verify --include-conditional includes P-cond
@@ -667,7 +669,7 @@ describe("apply pipeline: plan-apply, snapshot, and record-apply", () => {
         planApply.build(
           planApply.parseArgs(["--findings", file, "--repo", dir, "--out", path.join(dir, "o"), ...more]),
         );
-      const { plan } = planned("--parallel", "4");
+      const { plan } = planned("--parallel", "4", "--min-severity", "medium");
       const laneOf = (id) => plan.batches.findIndex((b) => b.finding_ids.includes(id));
       assert.equal(laneOf("P-0"), laneOf("P-1"), "Folk.cpp and Folk.h");
       assert.equal(laneOf("P-2"), laneOf("P-3"), "one root cause");
@@ -675,13 +677,25 @@ describe("apply pipeline: plan-apply, snapshot, and record-apply", () => {
       assert.equal(new Set(files).size, files.length, "no file has two agents");
       assert.deepEqual(plan.batches.map((b) => b.finding_ids.length).sort(), [8, 8, 8, 8]);
       const packet = fs.readFileSync(path.join(dir, "o/packets/a001.md"), "utf8");
-      assert.match(packet, /about 40 minutes/);
+      assert.match(packet, /about 36 minutes/);
       // Less time: fewer findings, and the severe ones are the ones that stay.
-      const short = planned("--parallel", "2", "--minutes", "8").plan;
+      const short = planned("--parallel", "2", "--minutes", "6", "--min-severity", "medium").plan;
       assert.equal(short.summary.planned_findings, 4);
       const high = new Set(findings.filter((f) => f.severity === "high").map((f) => f.id));
       assert.ok(short.batches.every((b) => high.has(b.finding_ids[0])));
-      assert.equal(planned("--minutes", "0").plan.summary.planned_findings, findings.length);
+      assert.equal(planned("--minutes", "0").plan.summary.planned_findings, high.size, "medium only when asked");
+      // The next run leaves out what is decided, and takes what there was no time for.
+      const log = path.join(dir, "apply-log.json");
+      const batches = [
+        { status: "kept", finding_ids: ["P-0"] },
+        { status: "reverted", finding_ids: ["P-3"] },
+        { status: "deferred", finding_ids: ["P-6"] },
+      ];
+      fs.writeFileSync(log, JSON.stringify({ batches }));
+      const next = planned("--minutes", "0", "--done", log).plan;
+      const ids = next.batches.flatMap((b) => b.finding_ids);
+      assert.deepEqual([ids.includes("P-0"), ids.includes("P-3"), ids.includes("P-6")], [false, false, true]);
+      assert.ok(next.skipped.some((s) => s.id === "P-0" && /fixed in an earlier run/.test(s.reason)));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -720,6 +734,21 @@ describe("apply pipeline: plan-apply, snapshot, and record-apply", () => {
       assert.match(report, /\| combat \| CPU time \| 102 ms \| 51 ms \| -50\.0% \| improved \|/);
       assert.match(report, /How much each batch adds is not known/);
       assert.match(report, /\*\*Not fixed:\*\* P-2: no time/);
+
+      // An Unreal test is a test. A batch without its patch file gets no undo command.
+      const snap = path.join(dir, "snapshots/a002");
+      fs.mkdirSync(snap, { recursive: true });
+      fs.writeFileSync(
+        path.join(snap, "post-batch.json"),
+        JSON.stringify({ changed_files: ["b.js", "x/FolkTests.cpp"] }),
+      );
+      write("a002", { fixed: ["P-3"], skipped: {}, files_modified: ["b.js", "x/FolkTests.cpp"] });
+      const checked = runCli("record-apply.cjs", ["--plan", plan, "--results", results, "--out", dir, "--repo", dir]);
+      assert.match(checked.stdout, /1 kept/);
+      const noPatch = fs.readFileSync(path.join(dir, "APPLY-REPORT.md"), "utf8");
+      assert.match(noPatch, /a002: its patch file does not exist/);
+      assert.doesNotMatch(noPatch, /a002\.patch/);
+      write("a002", { fixed: ["P-3"], skipped: {}, files_modified: ["b.js"] });
 
       const gapsWhen = (change) => {
         change();
@@ -772,7 +801,16 @@ describe("apply pipeline: plan-apply, snapshot, and record-apply", () => {
       ];
       fs.writeFileSync(file, JSON.stringify({ findings }));
       const { plan } = planApply.build(
-        planApply.parseArgs(["--findings", file, "--repo", dir, "--out", path.join(dir, "o")]),
+        planApply.parseArgs([
+          "--min-severity",
+          "medium",
+          "--findings",
+          file,
+          "--repo",
+          dir,
+          "--out",
+          path.join(dir, "o"),
+        ]),
       );
       assert.deepEqual(
         plan.batches.flatMap((b) => b.finding_ids),

@@ -8,11 +8,13 @@ You are one of several agents that change this repository at the same time. Ever
 - Do not copy secret values from the repository into your output: keys, tokens, passwords, or private keys. Give only the file, line, and kind if relevant.
 - **Edit your files, and new files that you add.** Edit another file only when a fix needs it and no other agent has it. If another agent has it, skip the finding and say which change that file needs: the coordinator makes it.
 - **No full build, no test suite, no benchmark.** The other agents are editing, so the result would mean nothing, and it would block the machine. A check of your own files that takes a few seconds, such as a syntax or type check, is fine.
+- **Follow the rules that the checks of this repository enforce.** Look in `AGENTS.md`, `CONTRIBUTING.md`, and the lint and compiler settings before you edit: a largest file length, forbidden names, warnings that are errors. Run the formatter on your files at the end. Breaking such a rule costs everyone a repair round.
+- **Keep the interfaces that other files use.** Their callers belong to other agents.
 - Other people can work in this checkout too. Never run `git checkout`, `git restore`, `git stash`, `git reset` or `git commit`.
 
 ## Method
 
-You have about 40 minutes. Take the findings in their order. For each one:
+You have about 36 minutes. Take the findings in their order. For each one:
 
 1. Read the code, its callers and its tests. The problem is gone, or was never there: skip it.
 2. Make the smallest change that removes the cause and keeps the behaviour. Mind the `risk` of the finding. If it needs an owner's decision, new infrastructure or a breaking change, skip it.

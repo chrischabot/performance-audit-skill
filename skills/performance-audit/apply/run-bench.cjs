@@ -187,7 +187,13 @@ function collect(opts, sides) {
 function checkedOutput(opts, runs) {
   if (!opts.sameOutput) return null;
   const wanted = opts.sameOutput;
-  const seen = [...runs.before, ...runs.after].map((r) => wanted.exec(r.stdout)?.[0]);
+  const outputs = (/** @type {Run[]} */ side) => side.map((r) => wanted.exec(r.stdout)?.[0]);
+  const seen = [...outputs(runs.before), ...outputs(runs.after)];
+  for (const side of SIDES)
+    if (new Set(outputs(runs[side])).size > 1)
+      throw new Error(
+        `--same-output: the "${side}" version alone gives another result in each run, so the two versions cannot be compared. Match only what is always the same (a digest, not times), fix the seed, use one worker, or leave the option out. It gave: ${[...new Set(outputs(runs[side]))].slice(0, 3).join(" | ").slice(0, 400)}`,
+      );
   if (seen.includes(undefined)) throw new Error(`--same-output: the output of a run has no match for ${wanted}`);
   return [...new Set(seen)].join(" | ");
 }
@@ -202,6 +208,9 @@ function describe(s) {
     line: `${s.metric}: ${rounded(result.before)} -> ${rounded(result.after)}${s.unit ? ` ${s.unit}` : ""} (${change}${result.p === null ? "" : `, p=${result.p.toPrecision(2)}`}) from ${s.before.length} and ${s.after.length} runs`,
   };
 }
+
+/** A change that is large enough and would be unlikely by chance, but not unlikely enough. @param {stats.Comparison} r */
+const almost = ({ verdict: v, change, p }) => v === "noise" && p !== null && p < 0.1 && Math.abs(change ?? 0) >= 0.02;
 
 /** @param {BenchFile} bench */
 function verdict(bench) {
@@ -223,6 +232,10 @@ function verdict(bench) {
     }
     lines.push(`run-bench: side effect ${side.line}: ${worse ? "may be WORSE" : "ok"}`);
   }
+  if (!good && !bad && almost(main.result))
+    lines.push(
+      "run-bench: this can be a real gain that noise hides. Measure again with --runs 12 when no agent or build is running: they disturb CPU time too.",
+    );
   lines.push(
     good
       ? "run-bench: a win."

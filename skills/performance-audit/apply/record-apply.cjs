@@ -47,7 +47,7 @@ const NOISY_METRIC =
   /\b(latency|time|duration|elapsed|p\d{2,3}|throughput|rps|qps|ops|req(?:uest)?s?\/s\w*|cpu|rss)\b|\/s(?:ec)?\b/i;
 const NOISY_UNIT = /^(?:[nmuµ]?s|sec\w*|min\w*|hz|%|.*\/s(?:ec)?)$/i;
 const TEST_OR_BENCH_FILE =
-  /(^|\/)(tests?|__tests__|bench|benches|benchmarks?|perf|spec|specs)\/|(\.(test|spec|bench)\.[cm]?[jt]sx?$|_test\.(go|py|rb|rs|c|cc|cpp)$|_bench\.go$|test_[^/]+\.py$|Tests?\.(java|kt|cs|swift)$)/i;
+  /(^|\/)(tests?|__tests__|bench|benches|benchmarks?|perf|spec|specs)\/|(\.(test|spec|bench)\.[cm]?[jt]sx?$|_test\.(go|py|rb|rs|c|cc|cpp)$|_bench\.go$|test_[^/]+\.py$|Tests?\.(java|kt|cs|swift|c|cc|cpp|cxx|mm|h|hh|hpp)$)/i;
 
 /** @param {string[]} argv */
 function parseArgs(argv) {
@@ -182,9 +182,10 @@ function readProof(raw, checkIds, minChange) {
 function recordedPatch(planPath, batchId) {
   const file = path.join(path.dirname(planPath), "snapshots", batchId, "post-batch.json");
   if (!fs.existsSync(file)) return null;
+  const patch = path.join(path.dirname(planPath), "patches", `${batchId}.patch`);
   return {
     files: texts(JSON.parse(fs.readFileSync(file, "utf8")).changed_files),
-    patch: path.join(path.dirname(planPath), "patches", `${batchId}.patch`),
+    patch: fs.existsSync(patch) ? patch : null,
   };
 }
 
@@ -363,6 +364,8 @@ function validateBatchResult(reply, expected, { planId, planPath, checkFiles, sh
     );
   if (checkFiles && !recorded)
     errors.push("no patch was recorded: run snapshot.cjs --action patch when you keep a batch");
+  if (recorded && !recorded.patch)
+    warnings.push(`${expected.batch_id}: its patch file does not exist, so there is no command that undoes it`);
   if (recorded && !sameSet(recorded.files, filesModified))
     errors.push(
       `files_modified does not match the recorded patch, which changes: ${recorded.files.join(", ") || "nothing"}`,
@@ -503,6 +506,8 @@ function renderMarkdown(log) {
   if (log.benchmarks.length) lines.push(...sharedTable(log.benchmarks));
   const kept = log.batches.flatMap((b) => (b.status === "kept" ? [b] : []));
   lines.push(`## Kept (${kept.length})`, "");
+  if (kept.some((b) => b.patch))
+    lines.push("An undo command works until a later change touches the same lines. Try it with `--check` first.", "");
   if (kept.length)
     lines.push(
       "| Batch | Check | Files | Metric | Before | After | Change | Guard |",

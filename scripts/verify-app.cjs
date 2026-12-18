@@ -116,7 +116,9 @@ function journey(out) {
   // was not possible.
   const apply = path.join(out, "apply");
   const planFile = path.join(apply, "apply-plan.json");
-  step("apply plan", "apply/plan-apply.cjs", ["--findings", at("final.json"), "--repo", repo, "--out", apply]);
+  step("apply plan", "apply/plan-apply.cjs", [
+    ...["--findings", at("final.json"), "--repo", repo, "--out", apply, "--min-severity", "medium"],
+  ]);
   /** @type {import("../skills/performance-audit/lib/types").ApplyPlan} */
   const plan = JSON.parse(fs.readFileSync(planFile, "utf8"));
   const base = ["--plan", planFile, "--repo", repo];

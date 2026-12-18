@@ -48,20 +48,21 @@ const PROFILE_BYTES = 60000;
 function parseArgs(argv) {
   const args = readArgs(argv, {
     values: ["--findings", "--repo", "--out", "--min-severity", "--minutes", "--parallel", "--profile"],
-    lists: ["--exclude"],
+    lists: ["--exclude", "--done"],
     flags: ["--include-unchecked", "--include-tier4", "--include-conditional", "--allow-dirty", "--allow-stale"],
   });
   return {
     findings: args.required("--findings"),
     repo: path.resolve(args.value("--repo") ?? process.cwd()),
     out: path.resolve(args.required("--out")),
-    minSeverity: args.choice("--min-severity", vocab.SEVERITIES, "medium"),
+    minSeverity: args.choice("--min-severity", vocab.SEVERITIES, "high"),
     includeUnchecked: args.flag("--include-unchecked"),
     includeTier4: args.flag("--include-tier4"),
     includeConditional: args.flag("--include-conditional"),
     allowDirty: args.flag("--allow-dirty"),
     allowStale: args.flag("--allow-stale"),
     exclude: args.list("--exclude").map((p) => p.replace(/^\.\//, "").replace(/\/+$/, "")),
+    done: args.list("--done"),
     minutes: args.integer("--minutes", 60, 0),
     parallel: args.integer("--parallel", 6),
     profile: args.value("--profile"),
@@ -280,6 +281,23 @@ function forWorker(f) {
   };
 }
 
+/**
+ * What earlier runs of Apply mode did with a finding. What they left out for lack of time can be planned again.
+ * @param {string[]} logs apply-log.json files
+ */
+function earlierDecisions(logs) {
+  /** @type {Map<string, string>} */
+  const decisions = new Map();
+  for (const file of logs) {
+    const { batches } = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!Array.isArray(batches)) throw new Error(`${file} is not an apply-log.json`);
+    for (const b of batches)
+      if (b.status !== "deferred")
+        for (const id of b.finding_ids) decisions.set(id, b.status === "kept" ? "fixed" : b.status);
+  }
+  return decisions;
+}
+
 /** @param {PlanOptions} opts */
 function build(opts) {
   const input = loadAuditInput(opts.findings);
@@ -287,11 +305,13 @@ function build(opts) {
   const head = checkRepoState(opts, input.commit, blobs);
   /** @type {IdentifiedFinding[]} */
   const eligible = [];
+  const earlier = earlierDecisions(opts.done);
   /** @type {Skipped} */
   const skipped = [];
   for (const f of input.findings) {
     const id = f.id || f.fingerprint || `${f.file}:${f.line}`;
-    const reason = skipReason(f, opts);
+    const before = earlier.get(id);
+    const reason = before ? `${before} in an earlier run (--done)` : skipReason(f, opts);
     if (reason) skipped.push({ id, title: f.title, reason });
     else eligible.push({ ...f, id, impact_tier: effectiveTier(f) });
   }
@@ -405,7 +425,7 @@ function build(opts) {
 const main = cliMain({
   name: "plan-apply",
   usage:
-    "Usage: node plan-apply.cjs --findings <final.json|findings.json> --repo <dir> --out <dir> [--min-severity medium] [--include-unchecked] [--include-tier4] [--include-conditional] [--exclude <path>]... [--allow-dirty] [--allow-stale] [--minutes 60] [--parallel 6] [--profile <file>]",
+    "Usage: node plan-apply.cjs --findings <final.json|findings.json> --repo <dir> --out <dir> [--min-severity high] [--done <apply-log.json>]... [--include-unchecked] [--include-tier4] [--include-conditional] [--exclude <path>]... [--allow-dirty] [--allow-stale] [--minutes 60] [--parallel 6] [--profile <file>]",
   parse: parseArgs,
   run(opts) {
     const { exit, plan } = build(opts);

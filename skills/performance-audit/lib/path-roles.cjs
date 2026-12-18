@@ -30,7 +30,7 @@ const SPEC_DATA = /\.(ya?ml|json|proto|graphql|wsdl|xsd)$/i;
 
 const TEST_FILE = new RegExp(
   "(_test\\.(go|py|rb|rs|exs?|c|cc|cpp|dart)|_spec\\.rb|\\.(test|spec)\\.[cm]?[jt]sx?|(^|/)test_[^/]+\\.py|(^|/)conftest\\.py" +
-    "|Tests?\\.(java|kt|kts|scala|groovy|php|cs|swift)|Spec\\.(kt|scala|groovy|php)|Suite\\.(java|kt|scala)|[a-z0-9]IT\\.(java|kt))$",
+    "|Tests?\\.(java|kt|kts|scala|groovy|php|cs|swift|cc|cpp|cxx|mm)|Spec\\.(kt|scala|groovy|php)|Suite\\.(java|kt|scala)|[a-z0-9]IT\\.(java|kt))$",
 );
 
 const DOC_DIR = /^(docs?|documentation)\/|(^|\/)(changelog\.d|\.changeset|\.changes|releasenotes|src\/changes)\//i;

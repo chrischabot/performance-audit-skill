@@ -646,6 +646,11 @@ const main = cliMain({
       return res.exit;
     }
     const { meta } = res;
+    const omitted = meta.coverage?.omitted_files?.length ?? 0;
+    if (omitted)
+      process.stderr.write(
+        `build-packet: warning: ${omitted} changed file(s) do NOT fit and will not be reviewed. The packet and the gate name them. For a change this large, audit the changed files instead: run-audit.cjs --baseline <baseline.json of the last audit>\n`,
+      );
     process.stdout.write(
       opts.out
         ? `build-packet: ${meta.reviewed_files.length} files, profile ${meta.profile?.path ?? "none"}, known ${meta.known_ids.length}\n`

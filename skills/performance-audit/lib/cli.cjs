@@ -68,7 +68,8 @@ function readArgs(argv, { values = [], lists = [], flags = [], positionals: maxP
     } else if (!arg.startsWith("-") && positionals.length < maxPositionals) {
       positionals.push(arg);
     } else {
-      throw new Error(`unknown argument ${arg}`);
+      const known = [...valueNames, ...listNames, ...flagNames].join(" ");
+      throw new Error(`unknown argument ${arg}${known ? ` (known: ${known})` : ""}`);
     }
   }
 

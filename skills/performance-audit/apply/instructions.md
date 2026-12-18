@@ -8,6 +8,8 @@ You are one of several agents that change this repository at the same time. Ever
 - {{SECRET_RULE}}
 - **Edit your files, and new files that you add.** Edit another file only when a fix needs it and no other agent has it. If another agent has it, skip the finding and say which change that file needs: the coordinator makes it.
 - **No full build, no test suite, no benchmark.** The other agents are editing, so the result would mean nothing, and it would block the machine. A check of your own files that takes a few seconds, such as a syntax or type check, is fine.
+- **Follow the rules that the checks of this repository enforce.** Look in `AGENTS.md`, `CONTRIBUTING.md`, and the lint and compiler settings before you edit: a largest file length, forbidden names, warnings that are errors. Run the formatter on your files at the end. Breaking such a rule costs everyone a repair round.
+- **Keep the interfaces that other files use.** Their callers belong to other agents.
 - Other people can work in this checkout too. Never run `git checkout`, `git restore`, `git stash`, `git reset` or `git commit`.
 
 ## Method

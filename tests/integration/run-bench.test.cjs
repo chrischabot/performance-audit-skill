@@ -81,6 +81,39 @@ console.log("queries=" + count + " result=" + result);`,
     assert.equal(fs.existsSync(path.join(dir, "results/a002.bench.json")), false, "nothing to record");
   });
 
+  it("says when a version does not agree with itself, and when noise can hide a gain", () => {
+    const random = `"${process.execPath}" -e "console.log('queries=1 result=r' + process.hrtime.bigint())"`;
+    const args = ["--runs", "5", "--warmup", "0"];
+    const both = ["--before", random, "--after", random];
+    const res = bench("a005", ...both, ...queries, ...args, "--same-output", "/result=\\w+/");
+    assert.equal(res.status, 2);
+    assert.match(res.stderr, /the "before" version alone gives another result in each run/);
+
+    // The old version prints 100 to 105 and the new one 97 to 102, so they overlap.
+    const count = path.join(dir, "count.cjs");
+    fs.writeFileSync(
+      count,
+      `const fs = require("node:fs"); const file = ${JSON.stringify(dir)} + "/" + process.argv[2];
+const n = fs.existsSync(file) ? Number(fs.readFileSync(file, "utf8")) : 0;
+fs.writeFileSync(file, String(n + 1)); console.log("queries=" + (Number(process.argv[3]) + n));`,
+    );
+    const drift = (name, from) => `"${process.execPath}" "${count}" ${name} ${from}`;
+    const close = bench(
+      "a006",
+      "--before",
+      drift("old", 100),
+      "--after",
+      drift("new", 97),
+      ...queries,
+      "--runs",
+      "6",
+      "--warmup",
+      "0",
+    );
+    assert.equal(close.status, 3, close.stdout);
+    assert.match(close.stdout, /noise\n.*can be a real gain that noise hides/);
+  });
+
   it("keeps one side until the other is measured, and measures CPU time and memory itself", () => {
     const busy = `"${process.execPath}" -e "const a=[];for(let i=0;i<COUNT;i++)a.push(String(i));if(!a.length)throw 1"`;
     const args = ["--metric", "cpu", "--metric", "rss", "--runs", "5", "--warmup", "0"];

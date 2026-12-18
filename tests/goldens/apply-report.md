@@ -14,6 +14,8 @@ These numbers belong to all changes as a whole. How much each batch adds is not 
 
 ## Kept (1)
 
+An undo command works until a later change touches the same lines. Try it with `--check` first.
+
 | Batch | Check | Files | Metric | Before | After | Change | Guard |
 |-------|-------|-------|--------|--------|-------|--------|-------|
 | `a001` | 2.2 | `src/catalog.js`, `test/catalog.test.js` | with the others |  |  | see above | none |
