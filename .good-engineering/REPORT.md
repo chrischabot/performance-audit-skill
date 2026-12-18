@@ -41,7 +41,7 @@ JavaScript (CommonJS) checked by TypeScript through JSDoc, and one Python file f
 | Property tests | The rank test turned round |
 | Fault injection | A killed agent whose child process survives |
 | Scaling benchmark | The full scan that `merge-units.cjs` had until this run, and a nested loop in the planner. It counts block executions instead of time: both show as exactly 16.0x for 4x the input, with the line. Three timing versions came first and were too noisy to trust |
-| Mutation tests (`npm run mutation`) | 1,205 mutants, 85% detected; under 80% fails |
+| Mutation tests (`npm run mutation`) | 1,295 mutants, 81% detected; under 80% fails. Tests for the side-effect and slowest-sample rules were added after that run |
 | Evals (`evals/`) | Not fault-tested: the first run found 9 of 9 planted bottlenecks and flagged no decoy |
 
 `npm audit` is in the gate at level `high`. It was not fault-tested.
@@ -71,7 +71,7 @@ Gemini 4 Neon read the whole skill after this run. Each point below was confirme
 
 - The apply gate checks the numbers that an agent writes down. It does not run the benchmark itself.
 
-- CI has not run on GitHub: nothing is pushed. The same script passed in a clean Linux container.
+- CI passes on GitHub since the first push (2026-12-18), on Linux only. Windows is not tested.
 - No real agent program was started. The evals used sub-agents of the session that wrote this.
 - The container kit was built and run once by hand (planning on a read-only mount); the gate only lints it.
 
