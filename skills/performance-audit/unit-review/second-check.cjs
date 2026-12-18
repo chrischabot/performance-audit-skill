@@ -6,6 +6,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const findingRules = require("../lib/finding-rules.cjs");
+const profileFile = require("../lib/profile-file.cjs");
 const promptTemplates = require("../lib/prompt-templates.cjs");
 const repoFiles = require("../lib/repo-files.cjs");
 const sanitize = require("../lib/sanitize.cjs");
@@ -73,21 +74,23 @@ function checkGroups(findings, severity) {
 /**
  * @param {CheckContext} plan
  * @param {string | null} repo
+ * @param {string[]} files
  */
-function checkProfile(plan, repo) {
+function checkProfile(plan, repo, files) {
   const prof = plan.profile;
   if (typeof prof?.path !== "string") return "The repository has no `PERFORMANCE-PROFILE.md` file.";
-  const read = repo
-    ? targetFiles.readTarget(repo, prof.path, {
-        maxBytes: LIMITS.profileBytes,
-        acceptLinks: targetFiles.linksAccepted(plan),
-      })
-    : null;
-  if (read?.text !== undefined && crypto.createHash("sha256").update(read.text).digest("hex") === prof.sha256) {
-    const body = read.text.trim();
-    const fence = sanitize.fenceFor(body);
-    return `The performance profile of the repository is \`${prof.path}\`:\n\n${fence}markdown\n${body}\n${fence}`;
-  }
+  /** @type {string | undefined} */
+  let text;
+  if (path.isAbsolute(prof.path)) {
+    // A profile outside the repository was named with --profile. The checkers cannot open it, so it must be in the packet.
+    if (fs.existsSync(prof.path)) text = fs.readFileSync(prof.path, "utf8").slice(0, LIMITS.profileBytes);
+  } else if (repo)
+    text = targetFiles.readTarget(repo, prof.path, {
+      maxBytes: LIMITS.profileBytes,
+      acceptLinks: targetFiles.linksAccepted(plan),
+    }).text;
+  if (text !== undefined && crypto.createHash("sha256").update(text).digest("hex") === prof.sha256)
+    return `The performance profile of the repository is \`${prof.path}\`:\n\n${sanitize.dataBlock(profileFile.focusText(text, files))}`;
   return `The performance profile of the repository is \`${prof.path}\`. Read it before deciding.`;
 }
 
@@ -106,7 +109,11 @@ function renderCheckPacket(instructions, plan, group, repo) {
   const fence = sanitize.fenceFor(rowsJson);
   const { include, exclude } = repoFiles.scopeParts(Array.isArray(plan.scope) ? plan.scope : []);
   const scope = `${include.length ? include.join(", ") : "this repository"}${exclude.length ? ` except ${exclude.join(", ")}` : ""}`;
-  return `${promptTemplates.withParts(instructions.trim(), { MARKER: vocab.CHECK_MARKER }, path.join(__dirname, ".."))}\n\n${vocab.CHECK_MARKER}\n\nThe audit read ${scope}.\n\n${fence}json\n${rowsJson}\n${fence}\n\n${checkProfile(plan, repo)}\n\n${vocab.endMarker(vocab.CHECK_MARKER)}\n\nCheck the performance findings now. Reply with the JSON object only.\n`;
+  return `${promptTemplates.withParts(instructions.trim(), { MARKER: vocab.CHECK_MARKER }, path.join(__dirname, ".."))}\n\n${vocab.CHECK_MARKER}\n\nThe audit read ${scope}.\n\n${fence}json\n${rowsJson}\n${fence}\n\n${checkProfile(
+    plan,
+    repo,
+    group.findings.map((f) => f.file),
+  )}\n\n${vocab.endMarker(vocab.CHECK_MARKER)}\n\nCheck the performance findings now. Reply with the JSON object only.\n`;
 }
 
 /**

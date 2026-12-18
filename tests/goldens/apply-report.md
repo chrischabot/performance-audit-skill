@@ -7,12 +7,12 @@
 
 | Batch | Check | Files | Metric | Before | After | Change | Guard |
 |-------|-------|-------|--------|--------|-------|--------|-------|
-| `a001` | 2.2 | `src/catalog.js`, `test/catalog.test.js` | dedupe time | <time> ms | <time> ms | <change> | test/catalog.test.js |
+| `a001` | 2.2 | `src/catalog.js`, `test/catalog.test.js` | dedupe | <time> ms | <time> ms | <change> | test/catalog.test.js |
 
 ### `a001` (2.2): P-d0c3f2b749
 
-- **Measured:** dedupe time <before> -> <after> ms (<change>) from 5 and 5 sample(s)
-- **Command:** `node -e <time dedupeRows on 20,000 distinct rows>` (20,000 distinct rows)
+- **Measured:** dedupe <before> -> <after> ms (<change>) from 6 and 6 sample(s), measured by run-bench.cjs
+- **Command:** `"<node>" "<out>/bench.cjs" "<out>/repo"` (20,000 distinct rows)
 - **Correctness:** passed (`node --test test/catalog.test.js`)
 - **Regression guard:** added at `test/catalog.test.js`: order and first-wins behaviour
 - **Undo:** `git apply -R "<out>/apply/patches/a001.patch"`

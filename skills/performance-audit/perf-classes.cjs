@@ -206,13 +206,18 @@ function catalogueIndex(dir = __dirname) {
   return map;
 }
 
-/** Compact one-line-per-part index of all 164 check IDs so reviewers can cite any check even when its full section isn't expanded. */
+/**
+ * The IDs and titles of the checks that a packet does not print in full, so that a reviewer can cite any of them.
+ * PERFORMANCE-CLASSES.md is in every packet that has this index.
+ */
 function catalogueIndexSummary(dir = __dirname) {
   const idx = catalogueIndex(dir);
+  // These checks of that file are printed only when the code calls for them.
+  const selected = new Set(moreChecks(dir).map((c) => /^\[(\d+\.\d+)\]/.exec(c.name)?.[1]));
   const lines = [
-    "## Full check index (Parts 1–14)",
+    "## Index of the other checks",
     "",
-    "Reference any check ID below even if its full domain section is not expanded in this packet:",
+    "You can cite any of these IDs, also when this packet does not hold the text of the check:",
     "",
   ];
   for (const [partStr, meta] of Object.entries(vocab.CATALOGUE_PARTS)) {
@@ -220,7 +225,8 @@ function catalogueIndexSummary(dir = __dirname) {
     const items = [];
     for (let e = 1; e <= meta.entries; e += 1) {
       const rec = idx.get(`${part}.${e}`);
-      if (rec) items.push(`\`${rec.id}\` ${rec.title}`);
+      const printed = meta.file === MORE_FILE && !selected.has(`${part}.${e}`);
+      if (rec && !printed) items.push(`\`${rec.id}\` ${rec.title}`);
     }
     lines.push(`- **Part ${part} (${meta.name}):** ${items.join("; ")}`);
   }

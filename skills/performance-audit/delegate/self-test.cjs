@@ -156,7 +156,10 @@ async function startProbes(opts) {
   const unverified = [];
   let dir = "";
   try {
-    const canaryDir = fs.mkdtempSync(path.join(os.tmpdir(), "run-agents-canary-"));
+    // The sandbox of Antigravity leaves the system and its temporary directories readable, on every run, and protects
+    // the user profile. A canary in the temporary directory would fail each time and teach people to ignore the test.
+    const base = opts.harness === "agy" ? os.homedir() : os.tmpdir();
+    const canaryDir = fs.mkdtempSync(path.join(base, ".run-agents-canary-"));
     dir = canaryDir;
     const own = [opts.repo, opts.replies, ...(opts.packets ? [opts.packets] : []), ...opts.read, ...opts.write].find(
       (d) => isInside(canaryDir, d),

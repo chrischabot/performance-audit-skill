@@ -107,13 +107,17 @@ function checkoutState(repo) {
 
 /** @param {import("./types").Checkout | null | undefined} checkout */
 function checkoutGaps(checkout) {
-  const { sparse = 0, lfs_pointers: pointers = 0 } = checkout || {};
+  const { sparse = 0, lfs_pointers: pointers = 0, cold = 0 } = checkout || {};
   const gaps = [];
   if (sparse > 0)
     gaps.push(`${sparse} tracked file${sparse === 1 ? " is" : "s are"} not in the worktree (sparse checkout).`);
   if (pointers > 0)
     gaps.push(
       `${pointers} file${pointers === 1 ? " is a Git LFS pointer" : "s are Git LFS pointers"}, not full content.`,
+    );
+  if (cold > 0)
+    gaps.push(
+      `${cold} file(s) outside the hot paths of the profile were not reviewed (--hot-only). A leak or a missing limit there is not in this report.`,
     );
   return gaps;
 }

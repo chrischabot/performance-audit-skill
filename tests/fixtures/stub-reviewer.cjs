@@ -65,6 +65,18 @@ function reply() {
     };
   if (packet.includes("\n=== CROSS-UNIT DATA ===\n"))
     return { resolutions: [], groups: [], findings: [], notes: "no variant" };
+  const flow = [{ name: "order list", steps: ["src/server.js:16", "src/orders.js:11"] }];
+  const entry = {
+    kind: "route",
+    name: "GET /orders",
+    file: "src/server.js",
+    line: 16,
+    safeguards: [],
+    cost_flags: ["n+1"],
+  };
+  if (packet.includes("## Units\n")) return { flows: flow };
+  if (packet.includes("## Units to inventory")) return { entries: [entry] };
+  if (/\n=== (HOTPATH|ENTRY) DATA ===\n/.test(packet)) return { findings: [], notes: "nothing new" };
   if (packet.includes("\n=== CHANGE DATA ===\n"))
     return {
       findings: [

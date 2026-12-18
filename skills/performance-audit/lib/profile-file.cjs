@@ -107,8 +107,34 @@ function focusProfile(text, filePaths) {
   return { matched, parsed };
 }
 
+/**
+ * The profile without the hot paths that hold none of the files. A profile of a large system can be longer than the
+ * code under review, and each hot path is only about its own files.
+ * @param {string} text
+ * @param {string[]} filePaths
+ */
+function focusText(text, filePaths) {
+  const { matched } = focusProfile(text, filePaths);
+  /** @type {string[]} */
+  const kept = [];
+  /** @type {string[]} */
+  const left = [];
+  let skipping = false;
+  for (const line of text.trim().split("\n")) {
+    const name = /^###\s+(HP\d+\b.*)$/.exec(line.trim())?.[1]?.trim();
+    if (name) {
+      skipping = !matched.includes(name);
+      if (skipping) left.push(name);
+    } else if (/^##? /.test(line)) skipping = false;
+    if (!skipping) kept.push(line);
+  }
+  if (left.length) kept.push("", `Hot paths without a file of this review, left out here: ${left.join("; ")}.`);
+  return kept.join("\n");
+}
+
 module.exports = {
   findProfilePath,
   focusProfile,
+  focusText,
   parseProfile,
 };

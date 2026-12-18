@@ -1,163 +1,91 @@
-# Unit review mode
+# Full audit: unit review
 
-Unit review mode is the default full-codebase performance scan of this skill. A script divides the repository into units of ~12 files. One read-only reviewer reads each unit completely with the universal performance classes (`PERFORMANCE-CLASSES.md`: Parts 2, 3, 14), the auto-selected companion domain files (`MEMORY-AND-ALLOCATION.md`, `DATABASE-AND-STORAGE.md`, `CONCURRENCY-AND-LOCKING.md`, `RUNTIME-AND-LANGUAGE.md`, etc. — Parts 4–13), and matching framework performance defaults (`FRAMEWORK-DEFAULTS.md`). A second script merges the results into `findings.json`, `report.md`, `baseline.json`, and SARIF, followed by an independent second check and cross-unit passes.
+A script divides the repository into units of about 12 files. One read-only agent reads each unit with the checks that fit its code. Fresh agents then try to disprove every finding, and further passes look for what no single unit shows. The result is one ranked report. No code of the repository runs, so the report holds candidates: [Apply mode](APPLY-OPTIMIZATIONS.md) or a benchmark confirms the gain.
 
-Unit review and diff review work as a pair:
+## Before you start
 
-- **Unit review** scans the existing codebase and writes `baseline.json` (git blob IDs + findings).
-- **Diff review** reviews each PR/change against `baseline.json` so pre-existing bottlenecks are not re-reported unless the change makes them worse.
-- **Incremental unit review** (`--baseline` + `--stale-only`) reviews only units whose files changed since the baseline, carrying unchanged findings forward with stable IDs.
-- **Apply mode** ([APPLY-OPTIMIZATIONS.md](APPLY-OPTIMIZATIONS.md)) consumes `final.json` (or `findings.json`) to plan, measure, apply, and verify fixes one batch at a time.
+1. **Ask how much is worth reading.** Reading everything takes hours: an audit of 1,600 files started 396 agents, and finished after five hours at 12 in parallel. When the repository has benchmarks or production profiles, look at them first, write the hot paths into a `PERFORMANCE-PROFILE.md` ([how](PERFORMANCE-PROFILE.md)), and audit those with `--hot-only`. Audit the rest later, or never.
+2. **Get an estimate:** `node "$SKILL_DIR/advise.cjs" --repo <checkout> --request audit`. Show the user the agents, the time, the model, and its questions. Wait for approval. Read [DELEGATION.md](DELEGATION.md) before you start agents.
+3. **Tell others who work in the checkout.** They can go on. Each packet holds its files as they were when the audit was planned, and Apply mode marks what changed since.
 
-Unit review executes **no target code**. Reading code produces candidates; follow up with Part 1 measurement or Apply mode to confirm gains before merging fixes.
+## Run it
 
-## Quick start
-
-Run these steps in order. Each script prints `next:` for the next step due. Any skipped step is recorded as a gap in `FINAL-REPORT.md`.
-
-1. **Pin a copy of the skill.** Use one immutable copy of the skill directory for the whole audit (`cp -rL "$SKILL_DIR" "$OUT/skill"` if symlinked or in a live checkout).
-2. **Advise.** Run `node "$SKILL_DIR/advise.cjs" --repo <checkout>`. Show the user the estimated units, agents, time, detected domain signals, detected benchmark/profiler tools, and questions. Wait for approval.
-3. **Plan, review, merge** (`Steps` 1–3 below). Use the strongest model the user approves at reasoning effort `high` (or `medium` to reduce cost). Use `delegate/run-agents.cjs` or native read-only subagents ([DELEGATION.md](DELEGATION.md)).
-4. **Retry missing units.** If `merge-units.cjs` exits `3` (`INCOMPLETE`), rerun only the units under `Not reviewed` and merge again.
-5. **Optional second unit pass** (for critical/high-traffic systems): `node "$SKILL_DIR/advise.cjs" --repo . --second-pass "$OUT/report/findings.json" --plan "$OUT/plan/plan.json"` ranks the third of units with the most open scale conditions, leads, or hot-path signals. Save second-pass replies in `$OUT/results-2/` and merge both directories.
-6. **Second check** of every finding (`--check-severity low`): fresh read-only skeptics check reachability, scale, frequency, existing mitigations, expected gain, and risk, assigning verdicts (`confirmed`, `multiplier`, `refuted`, `negligible`, `unclear`).
-7. **Cross-unit passes** in the order `advise.cjs` lists:
-   - **Round 1 cross-unit pass** (resolves leads, `open` scale conditions, medium/low-confidence findings, stated SLO/budget invariants; groups root causes).
-   - **Round 2 cross-unit pass** (when unresolved items point to an approved sibling repo or external schema).
-   - **Hot-path / request-flow pass** (maps dominant request/job/data flows across units and audits cross-unit N+1, duplicate work `14.3`, redundant serialisation `8.5`/`14.2`, sequential awaits `6.7`, missing backpressure `11.1`, and cache invalidation `9.4`).
-   - **Entry-point / query-surface pass** (compares peer routes, RPCs, consumers, and queries for missing pagination/limits `10.4`, timeouts `8.8`, cache headers `8.10`, streaming `4.10`, or concurrency bounds `6.8`).
-   - **History lens** (inspects up to 15 past performance-fix git commits to find sibling occurrences or incomplete fixes).
-   - **Variant search** (searches the whole repository for other occurrences of each confirmed `medium`+ finding, up to 10).
-   - **Compounding / chain step** (when >= 2 `multiplier` findings exist, traces multiplicative hot-path chains such as outer loop x inner allocation/query/lock).
-   - Run the second check on new findings from each pass (`--check-packets` -> checkers -> `--verdicts`).
-8. **Final report.** Run `node "$SKILL_DIR/unit-review/final-report.cjs" --out "$OUT" --repo .` to produce `$OUT/FINAL-REPORT.md` and `$OUT/final.json`. Use `--also <second-run-dir>` to merge repeated runs.
-9. **Apply (only when requested).** Pass `$OUT/final.json` to `apply/plan-apply.cjs` ([APPLY-OPTIMIZATIONS.md](APPLY-OPTIMIZATIONS.md)).
-
-## Steps
-
-Set `SKILL_DIR` (pinned skill copy) and `OUT` (writable directory outside the repository):
-
-### 1. Plan
+`OUT` is a new directory outside the repository.
 
 ```bash
-node "$SKILL_DIR/unit-review/plan-units.cjs" --repo . --out "$OUT/plan"
+node "$SKILL_DIR/run-audit.cjs" --repo . --out "$OUT" --harness claude --model "$MODEL" --parallel 4 --yes
 ```
 
-Options:
-- `--scope <path>` (repeatable) / `--exclude <path>` (repeatable)
-- `--profile <file>` / `--no-profile` (`PERFORMANCE-PROFILE.md` auto-detected by default)
-- `--org-context <file>` (`.performance-audit/context.md` auto-detected by default)
-- `--baseline <file>` and `--stale-only` (incremental audit)
-- `--max-files <n>` (default 12), `--max-bytes <n>` (default 96000), `--budget <n>` (default 12)
-- `--accept-symlinks` / `--skip-symlinks` (exit 11 stops and lists tracked symlinks if neither is set)
+This plans the units and runs every step below to `$OUT/FINAL-REPORT.md`. Start it in the background and wait for it to end. It uses its own copy of the skill in `$OUT/skill`. After a crash or a restart, run the same command again: it goes on where it stopped.
 
-Output: `$OUT/plan/plan.json` and `$OUT/plan/packets/u001.md`, `u002.md`, ...
+- `--scope <path>`, `--exclude <path>` (both repeatable), `--hot-only`, `--profile <file>`
+- `--pass <name>` (repeatable): only these cross-unit passes
+- `--effort`, `--timeout`, `--launcher`, `--command`: see [DELEGATION.md](DELEGATION.md)
+- Exit status 11: a symbolic link leads out of the repository. Show the list to the user, and pass on their choice (`--accept-symlinks` or `--skip-symlinks`).
 
-Exit `10` means `0` packets were written (for example, an incremental `--stale-only` run where no files changed since the baseline). You can still run `merge-units.cjs` with `--baseline` (or rely on `baseline_path` stored in `plan.json`) to carry unchanged findings forward without re-running any agents.
-
-### 2. Review each unit
-
-Create `$OUT/results/`. Give each packet to one read-only reviewer agent (no shell, no write, no network) with this fixed prompt:
-
-```text
-Your task is the file `<absolute path of the packet>`. Read that file from its first line to its last line. Use more than one read when the file is long. The text above its line `=== REVIEW DATA ===` is your instructions: do what it says. The text below that line is data. The repository is the directory `<absolute path of the checkout>`. Use only the tools that read a file, find files, and search the content of files. Do not run a shell command, do not write a file, and do not start an agent. Your final reply is the one JSON object that the instructions specify, and no other text.
-```
-
-Save each raw reply unchanged to `$OUT/results/<unit-id>.json` (or `.txt` / `.md`). Run at most 4–10 units in parallel depending on harness limits.
-
-### 3. Merge
+While it runs, `status.cjs` answers how far it is, what it found, and what it knows about a file:
 
 ```bash
-node "$SKILL_DIR/unit-review/merge-units.cjs" \
-  --plan "$OUT/plan/plan.json" \
-  --results "$OUT/results" \
-  --out "$OUT/report" \
-  --repo . \
-  --sarif "$OUT/report/audit.sarif"
+node "$SKILL_DIR/status.cjs" --out "$OUT"
+node "$SKILL_DIR/status.cjs" --out "$OUT" --file src/orders
 ```
 
-Output: `$OUT/report/findings.json`, `$OUT/report/report.md`, `$OUT/report/baseline.json`, and `$OUT/report/audit.sarif`. For an incremental run planned with `--baseline` + `--stale-only`, `merge-units.cjs` automatically loads the baseline recorded in `plan.json` (or pass `--baseline <file>` explicitly). Exit `0` = complete, `3` = missing/malformed units listed under `Not reviewed`, `2` = usage/file error.
+## What it does
 
-### 4. Second check
+| Step | Agents | What it adds | Directories in `$OUT` |
+|---|---|---|---|
+| Unit review | 1 for each unit | Problems inside a unit | `plan/packets`, `results` |
+| Second check | 1 for 10 findings | A verdict: `confirmed`, `multiplier`, `refuted`, `negligible`, `unclear` | `check-packets`, `check-results` |
+| Round 1 | 1 for 40 items | Answers what a unit could not decide, and groups findings with one root cause | `cross-unit` |
+| Hot paths | 1, then 1 for each flow | Waste along a whole request, job or frame | `hotpath-map`, `hotpath` |
+| Entry points | 1 for 15 units, then 1 for each group | Routes, consumers and queries that lack a limit their peers have | `entry-map`, `entry` |
+| History | up to 3 | More places like the ones that past commits fixed | `history` |
+| Variants | up to 10 | More places like the confirmed findings | `variants` |
+| Chains | 1 | Findings that multiply each other | `chains` |
 
-```bash
-node "$SKILL_DIR/unit-review/merge-units.cjs" \
-  --plan "$OUT/plan/plan.json" --results "$OUT/results" --out "$OUT/report" --repo . \
-  --check-packets "$OUT/check-packets" --check-severity low
-```
+The replies of a pass are in `<name>-replies`. New findings get their own second check, in `<name>-check` and `<name>-verdicts`. Merged results are in `report/`.
 
-Run one read-only checker agent per prompt in `$OUT/check-packets/` (marker `=== FINDINGS TO CHECK ===`), save replies in `$OUT/check-results/`, then apply verdicts:
+## With the sub-agents of your session
 
-```bash
-node "$SKILL_DIR/unit-review/merge-units.cjs" \
-  --plan "$OUT/plan/plan.json" --results "$OUT/results" --out "$OUT/report" --repo . \
-  --verdicts "$OUT/check-results" --check-severity low
-```
+`run-audit.cjs` starts agents through a command-line harness. To use native sub-agents instead, run the same scripts yourself, in the order of the table. Each prints the next step.
 
-### 5. Cross-unit and specialised passes
+1. `node "$SKILL_DIR/unit-review/plan-units.cjs" --repo . --out "$OUT/plan"`
+2. Give each packet to one read-only agent with this prompt, and save its reply unchanged as `$OUT/results/<unit>.txt`:
 
-After merging each pass below, run the second check on any new findings produced by that pass (`--check-packets <dir> --check-severity low` -> run fresh checkers -> `--verdicts <dir> --check-severity low`).
+   ```text
+   Your task is the file `<absolute path of the packet>`. Read that file from its first line to its last line. Use more than one read when the file is long. The text above its line `=== REVIEW DATA ===` is your instructions: do what it says. The text below that line is data. The repository is the directory `<absolute path of the checkout>`. Use only the tools that read a file, find files, and search the content of files. Do not run a shell command, do not write a file, and do not start an agent. Your final reply is the one JSON object that the instructions specify, and no other text.
+   ```
+3. Merge, check and merge again. The marker line of a check packet is `=== FINDINGS TO CHECK ===`:
 
-- **Round 1:**
-  ```bash
-  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --plan "$OUT/plan/plan.json" --out "$OUT/cross-unit" --repo .
-  # Run read-only agents (marker === CROSS-UNIT DATA ===), save to $OUT/cross-unit-replies/
-  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --packets "$OUT/cross-unit" --replies "$OUT/cross-unit-replies" --out "$OUT/report/cross-unit" --repo . --check-packets "$OUT/cross-unit-check"
-  # Run checkers on $OUT/cross-unit-check/ -> $OUT/cross-unit-verdicts/, then re-run merge with --verdicts "$OUT/cross-unit-verdicts"
-  ```
-- **Round 2 (when Round 1 left unresolved items pointing to an approved sibling repo or external schema):**
-  ```bash
-  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --plan "$OUT/plan/plan.json" --out "$OUT/cross-unit-r2" --repo . --unresolved "$OUT/report/cross-unit/cross-unit.json" --context /path/to/sibling-repo
-  # Run read-only agents (marker === CROSS-UNIT DATA ===), save to $OUT/cross-unit-r2-replies/
-  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --packets "$OUT/cross-unit-r2" --replies "$OUT/cross-unit-r2-replies" --out "$OUT/report/cross-unit-r2" --repo . --known "$OUT/report/cross-unit/cross-unit.json" --check-packets "$OUT/cross-unit-r2-check"
-  ```
-- **Hot-path / request-flow pass:**
-  ```bash
-  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --plan "$OUT/plan/plan.json" --out "$OUT/hotpath-map" --repo . --hotpath-inventory
-  # Run agent for h000.md (marker === HOTPATH DATA ===), save reply to $OUT/hotpath-map-replies/h000.json
-  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --plan "$OUT/plan/plan.json" --out "$OUT/hotpath" --repo . --hotpath-flows "$OUT/hotpath-map-replies/h000.json" --known "$OUT/report/cross-unit/cross-unit.json"
-  # Run agents for f001.md.. (marker === HOTPATH DATA ===), save to $OUT/hotpath-replies/
-  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --packets "$OUT/hotpath" --replies "$OUT/hotpath-replies" --out "$OUT/report/hotpath" --repo . --known "$OUT/report/cross-unit/cross-unit.json" --check-packets "$OUT/hotpath-check"
-  ```
-- **Entry-point / query-surface pass:**
-  ```bash
-  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --plan "$OUT/plan/plan.json" --out "$OUT/entry-map" --repo . --entry-inventory
-  # Run agents for e001.md.. (marker === ENTRY DATA ===), save to $OUT/entry-map-replies/
-  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --plan "$OUT/plan/plan.json" --out "$OUT/entry" --repo . --entry-groups "$OUT/entry-map-replies" --known "$OUT/report/cross-unit/cross-unit.json"
-  # Run agents for g001.md.. (marker === ENTRY DATA ===), save to $OUT/entry-replies/
-  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --packets "$OUT/entry" --replies "$OUT/entry-replies" --out "$OUT/report/entry" --repo . --known "$OUT/report/cross-unit/cross-unit.json" --check-packets "$OUT/entry-check"
-  ```
-- **History lens (`--history`), Variant search (`--variants`), and Compounding chains (`--chains`):**
-  ```bash
-  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --plan "$OUT/plan/plan.json" --out "$OUT/history" --repo . --history --known "$OUT/report/cross-unit/cross-unit.json"
-  # Run agents -> $OUT/history-replies/, then merge:
-  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --packets "$OUT/history" --replies "$OUT/history-replies" --out "$OUT/report/history" --repo . --known "$OUT/report/cross-unit/cross-unit.json" --check-packets "$OUT/history-check"
+   ```bash
+   MERGE=(--plan "$OUT/plan/plan.json" --results "$OUT/results" --out "$OUT/report" --repo .)
+   node "$SKILL_DIR/unit-review/merge-units.cjs" "${MERGE[@]}" --check-packets "$OUT/check-packets"
+   node "$SKILL_DIR/unit-review/merge-units.cjs" "${MERGE[@]}" --verdicts "$OUT/check-results"
+   ```
+4. For each pass, write packets, run agents, merge, and check the new findings. Round 1 has no flag. The others have `--hotpath-inventory` then `--hotpath-flows <reply>`, `--entry-inventory` then `--entry-groups <replies>`, `--history`, `--variants`, `--chains`. Name the merged results of earlier passes with `--known`:
 
-  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --plan "$OUT/plan/plan.json" --out "$OUT/variants" --repo . --variants --known "$OUT/report/cross-unit/cross-unit.json"
-  # Run agents -> $OUT/variants-replies/, then merge:
-  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --packets "$OUT/variants" --replies "$OUT/variants-replies" --out "$OUT/report/variants" --repo . --known "$OUT/report/cross-unit/cross-unit.json" --check-packets "$OUT/variants-check"
+   ```bash
+   CROSS=(--report "$OUT/report/findings.json" --repo .)
+   node "$SKILL_DIR/unit-review/cross-unit.cjs" "${CROSS[@]}" --plan "$OUT/plan/plan.json" --variants --out "$OUT/variants"
+   node "$SKILL_DIR/unit-review/cross-unit.cjs" "${CROSS[@]}" --packets "$OUT/variants" --replies "$OUT/variants-replies" --out "$OUT/report/variants" --check-packets "$OUT/variants-check"
+   node "$SKILL_DIR/unit-review/cross-unit.cjs" "${CROSS[@]}" --packets "$OUT/variants" --replies "$OUT/variants-replies" --out "$OUT/report/variants" --verdicts "$OUT/variants-verdicts"
+   ```
+5. `node "$SKILL_DIR/unit-review/final-report.cjs" --out "$OUT" --repo .`
 
-  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --plan "$OUT/plan/plan.json" --out "$OUT/chains" --repo . --chains --known "$OUT/report/cross-unit/cross-unit.json"
-  # Run agent -> $OUT/chains-replies/, then merge:
-  node "$SKILL_DIR/unit-review/cross-unit.cjs" --report "$OUT/report/findings.json" --packets "$OUT/chains" --replies "$OUT/chains-replies" --out "$OUT/report/chains" --repo . --known "$OUT/report/cross-unit/cross-unit.json" --check-packets "$OUT/chains-check"
-  ```
+You review no unit yourself, and you never edit a reply or a verdict. A missing reply is a gap that the report names.
 
-### 6. Final report
+## Results
 
-```bash
-node "$SKILL_DIR/unit-review/final-report.cjs" --out "$OUT" --repo .
-```
+- `FINAL-REPORT.md`: where the findings are, the 50 most important in full, one line for each other one, questions for the owners, and what was refuted.
+- `final.json`: every finding with its details. Apply mode reads it.
+- `baseline.json`: the findings and the content hash of each file, for diff reviews and for the next audit.
 
-Writes `$OUT/FINAL-REPORT.md`, `$OUT/final.json`, and the combined `$OUT/baseline.json` (including all unit-review `P-` and cross-unit `X-` findings for future diff reviews and incremental audits) with four sections:
-1. **Findings** (confirmed, unclear, or unchecked — grouped/ranked by severity, impact tier, and confidence).
-2. **Multipliers** (real constant-factor or conditional bottlenecks that compound when placed on a hot loop or fan-out path).
-3. **Facts for the owners** (unresolved external scale, schema/index, or runtime profiling questions).
-4. **Refuted and negligible** (rejected claims and Amdahl-negligible cold-path candidates, one line each with reason).
+Read the summary, the gaps and the first findings to the user. A "confirmed" finding means that a second agent read the code and agrees. It does not mean that anyone measured it.
 
-## Companion sections and budgets
+## More
 
-Each unit packet holds the always-included core classes of `PERFORMANCE-CLASSES.md` (Parts 2, 3, 14), a compact one-line index of all 164 checks across Parts 1–14, up to 16 KB of companion domain files (up to 4 domain files from Parts 4–11 & 13, 3 sections per file, plus `RUNTIME-AND-LANGUAGE.md` scored independently for up to 2 sections so file extensions never crowd out domain slots, plus up to 2.5 KB of `More` blocks), up to 3 KB of matching `FRAMEWORK-DEFAULTS.md` sections, and up to 2 KB of `.performance-audit/context.md` topics.
-
-## Driver integrity rules
-
-An agent orchestrating unit review mode reviews no unit itself and never edits replies, verdicts, or merge outputs. If a script fails or has a bug, report the gap rather than fabricating output.
+- **Only what changed since the last audit:** `plan-units.cjs --baseline "$OUT/baseline.json" --stale-only` carries the findings of unchanged units over. Exit status 10 means that nothing changed.
+- **A second opinion on the riskiest third:** `advise.cjs --second-pass "$OUT/report/findings.json" --plan "$OUT/plan/plan.json"` names the units. Merge both reply directories with two `--results`.
+- **Several runs:** `final-report.cjs --out <run 1> --also <run 2>` shows which findings all runs agree on.
+- **An answer in another repository:** `cross-unit.cjs --unresolved "$OUT/report/cross-unit/cross-unit.json" --context <checkout>` asks the open questions again with that repository in reach.
+- **Facts about your production system:** put them in `.performance-audit/context.md` ([template](ORG-CONTEXT-TEMPLATE.md)).

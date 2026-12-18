@@ -43,7 +43,8 @@ const LIMITS = Object.freeze({
   leadsPerUnit: 30,
   openPerUnit: 15,
   noteChars: 6000,
-  reportFindings: 200,
+  /** Findings with a full entry. The rest get one line: nobody reads 700 entries, and findings.json has them all. */
+  fullFindings: 50,
 });
 
 /** @type {readonly (keyof Finding)[]} */
@@ -357,9 +358,20 @@ function renderReport(data, showLow) {
 
   lines.push(`## Findings (${active.length})`, "");
   if (!active.length) lines.push("No active performance findings.", "");
-  for (const f of active.slice(0, LIMITS.reportFindings)) {
+  for (const [i, f] of active.entries()) {
     const sev = findingRules.effectiveSeverity(f);
     const tier = f.check?.impact_tier || f.impact_tier;
+    if (i === LIMITS.fullFindings)
+      lines.push(
+        `The other ${active.length - i} findings, in the same order, with their details in \`findings.json\`:`,
+        "",
+      );
+    if (i >= LIMITS.fullFindings) {
+      lines.push(
+        `- ${sanitize.codeSpan(f.id)} (${sev}, [${f.catalogue_id}]) ${sanitize.codeSpan(`${f.file}:${f.line}`)} — ${sanitize.escapeMd(f.title)}`,
+      );
+      continue;
+    }
     if (sev === "low" && vocab.CONFIDENCES.indexOf(f.confidence) < vocab.CONFIDENCES.indexOf(showLow)) {
       lines.push(
         `- ${sanitize.codeSpan(f.id)} (low/${f.confidence}, [${f.catalogue_id}]) ${sanitize.codeSpan(`${f.file}:${f.line}`)} — ${sanitize.escapeMd(f.title)}`,

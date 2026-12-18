@@ -119,15 +119,42 @@ function parseArgs(argv) {
   };
 }
 
-/** @param {IdentifiedFinding[]} findings */
-function indexMarkdown(findings) {
-  if (!findings.length) return "No prior findings recorded yet.";
-  return findings
-    .map(
-      (f) =>
-        `- \`${f.id}\` (${f.check?.severity || f.severity}, ${f.check?.verdict ?? "unchecked"}, [${f.catalogue_id}] ${f.category}) \`${f.file}:${f.line}\` — ${f.title}`,
-    )
-    .join("\n");
+/** Not `.md`: every .md file of a packet directory is a prompt for an agent. */
+const INDEX_FILE = "index.txt";
+
+/**
+ * One line for each finding, under the path of its file.
+ * @param {IdentifiedFinding[]} findings
+ */
+function indexLines(findings) {
+  /** @type {Map<string, string[]>} */
+  const byFile = new Map();
+  for (const f of findings) {
+    const line = `- \`${f.id}\` line ${f.line}, ${f.check?.severity || f.severity}, ${f.check?.verdict ?? "unchecked"}, [${f.catalogue_id}] ${sanitize.singleLine(f.title)}`;
+    byFile.set(f.file, [...(byFile.get(f.file) ?? []), line]);
+  }
+  return [...byFile].sort(([a], [b]) => (a < b ? -1 : 1)).flatMap(([file, lines]) => [`\`${file}\``, ...lines]);
+}
+
+/**
+ * The known findings in the files that a packet names. The rest stays in one file beside the packets: with hundreds of
+ * findings, the whole list was most of every packet.
+ * @param {IdentifiedFinding[]} known
+ * @param {string} text the other sections of the packet
+ */
+function indexFor(known, text) {
+  const related = known.filter((f) => text.includes(f.file) || text.includes(path.posix.basename(f.file)));
+  const others = known.length - related.length;
+  return [
+    "## Index of findings",
+    ...(related.length ? indexLines(related) : ["No finding is known in the files that this packet names."]),
+    ...(others
+      ? [
+          "",
+          `${others} finding(s) in other files are listed in \`${INDEX_FILE}\`, in the directory of this packet. Before you report a new finding, search that file for the path of its file.`,
+        ]
+      : []),
+  ].join("\n");
 }
 
 /** @param {Options} opts */
@@ -144,7 +171,6 @@ function openPass(opts) {
     units: plan ? plan.units : [],
     outDir,
     known,
-    index: `## Index of findings\n${indexMarkdown(known)}`,
     acceptLinks,
     org: orgContext.readContext(opts.repo, opts.orgContext, { acceptLinks }),
     scope: `## Scope\n${repoFiles.scopeText(Array.isArray(report.scope) ? report.scope : [])}`,
@@ -178,10 +204,14 @@ function jsonBlock(value) {
 /**
  * @param {Pass} pass
  * @param {string} name
- * @param {string[]} sections
+ * @param {string[]} sections the last one is the end marker; the index of findings goes before it
  */
 function writePacket(pass, name, sections) {
-  fs.writeFileSync(path.join(pass.outDir, name), `${sections.join("\n\n")}\n`, "utf8");
+  const end = sections.at(-1) ?? "";
+  const body = sections.slice(0, -1);
+  const data = body.slice(body.findIndex((s) => /^=== .+ ===$/.test(s)) + 1).join("\n\n");
+  const packet = [...body, indexFor(pass.known, data), end];
+  fs.writeFileSync(path.join(pass.outDir, name), `${packet.join("\n\n")}\n`, "utf8");
   return name;
 }
 
@@ -190,6 +220,7 @@ function writePacket(pass, name, sections) {
  * @param {CrossUnitItems} items
  */
 function finishPass(pass, items) {
+  fs.writeFileSync(path.join(pass.outDir, INDEX_FILE), `${indexLines(pass.known).join("\n")}\n`, "utf8");
   fs.writeFileSync(path.join(pass.outDir, "items.json"), `${JSON.stringify(items, null, 2)}\n`, "utf8");
   return { kind: items.kind, packets: items.packets.length };
 }
@@ -204,7 +235,6 @@ function writeHotpathInventory(pass) {
     HOTPATH_MARKER,
     pass.scope,
     `## Units\n${unitList(pass.units)}`,
-    pass.index,
     vocab.endMarker(HOTPATH_MARKER),
   ]);
   return finishPass(pass, { kind: "hotpath-inventory", packets: [packet] });
@@ -230,7 +260,6 @@ function writeHotpathFlows(pass, flowsFile) {
     writePacket(pass, packetName("f", i), [
       ...head,
       `## Assigned hot path\n${jsonBlock(flow)}`,
-      pass.index,
       vocab.endMarker(HOTPATH_MARKER),
     ]),
   );
@@ -340,13 +369,12 @@ function writeEntryGroups(pass, source) {
       total_peers: peers.length,
       common_safeguards: common,
       outliers_and_flagged: flagged,
-      all_peers: peers,
+      other_peers: peers.filter((p) => !flagged.includes(p)),
     };
     packets.push(
       writePacket(pass, packetName("g", packets.length), [
         ...head,
         `## Peer group\n${jsonBlock(group)}`,
-        pass.index,
         vocab.endMarker(ENTRY_MARKER),
       ]),
     );
@@ -380,7 +408,6 @@ function writeSeedPackets(pass, { prefix, heading, seeds }) {
     writePacket(pass, packetName(prefix, i), [
       ...head,
       `## ${heading}\n${jsonBlock(seed)}`,
-      pass.index,
       vocab.endMarker(DATA_MARKER),
     ]),
   );
@@ -427,13 +454,16 @@ function writeChains(pass) {
   /** @type {string[]} */
   const packets = [];
   if (multipliers.length >= 2) {
+    const text = JSON.stringify(multipliers);
+    const near = pass.known.filter(
+      (f) => f.check?.verdict === "confirmed" && text.includes(path.posix.basename(f.file)),
+    );
     packets.push(
       writePacket(pass, "c001.md", [
         instructionsOf(pass, "chain.md", DATA_MARKER),
         DATA_MARKER,
         `## Multipliers\n${jsonBlock(multipliers)}`,
-        `## Confirmed findings\n${jsonBlock(pass.known.filter((f) => f.check?.verdict === "confirmed"))}`,
-        pass.index,
+        `## Confirmed findings in the files of the multipliers\n${jsonBlock(near.map(({ id, title, file, line, function: name, path: steps, expected_gain: gain }) => ({ id, title, file, line, function: name, path: steps, expected_gain: gain })))}`,
         vocab.endMarker(DATA_MARKER),
       ]),
     );
@@ -551,7 +581,6 @@ function writeRound(pass) {
         ? [["## Context repositories", ...context.map((c) => `- \`${c.name}\`: \`${c.dir}\``)].join("\n")]
         : []),
       pass.scope,
-      pass.index,
       `## Items of this packet (${batch.length})\n${jsonBlock(batch)}`,
       vocab.endMarker(DATA_MARKER),
     ]);

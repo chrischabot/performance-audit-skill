@@ -40,7 +40,7 @@ class LinksFound extends Error {
   /** @param {import("./types").SymlinkRecord[]} links */
   constructor(links) {
     super(
-      `the repository has ${links.length} tracked symbolic links: the user chooses --accept-symlinks or --skip-symlinks`,
+      `the repository has ${links.length} tracked symbolic links that leave it: the user chooses --accept-symlinks or --skip-symlinks`,
     );
     this.links = links;
   }
@@ -100,17 +100,24 @@ function trackedLinks(repo) {
 }
 
 /**
+ * The links that need the user's decision. A link to a file of the repository shows nothing that the audit does not read
+ * under its real path, so it is skipped without a question.
+ * @param {import("./types").SymlinkRecord[]} links
+ */
+const linksToDecide = (links) => links.filter((l) => l.outside !== false);
+
+/**
  * @param {string} tool
  * @param {import("./types").SymlinkRecord[]} links
  */
 function linkStop(tool, links) {
   const n = links.length;
   const lines = [
-    `${tool}: STOP: the repository has ${n} tracked symbolic link${n === 1 ? "" : "s"}. A link can make the audit read a file outside the repository and send it to the model provider.`,
+    `${tool}: STOP: the repository has ${n} tracked symbolic link${n === 1 ? "" : "s"} that ${n === 1 ? "does" : "do"} not lead to a file inside it. Such a link can make the audit read a file outside the repository and send it to the model provider.`,
   ];
   for (const l of links.slice(0, LISTED_LINKS)) {
     lines.push(
-      `  ${shown(l.path)} -> ${shown(l.target)}  (${l.outside === null ? "does not resolve" : l.outside ? "outside the repository" : "inside"})`,
+      `  ${shown(l.path)} -> ${shown(l.target)}  (${l.outside === null ? "does not resolve" : "outside the repository"})`,
     );
   }
   if (n > LISTED_LINKS) lines.push(`  and ${n - LISTED_LINKS} more`);
@@ -276,6 +283,7 @@ module.exports = {
   linkReport,
   linkStop,
   linksAccepted,
+  linksToDecide,
   openTarget,
   readOpen,
   readTarget,

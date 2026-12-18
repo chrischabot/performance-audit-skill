@@ -41,8 +41,12 @@ function tryParse(text) {
  * @param {string} field
  * @returns {(value: unknown) => value is Json}
  */
-function hasList(field) {
-  return /** @type {(value: unknown) => value is Json} */ ((value) => isRecord(value) && Array.isArray(value[field]));
+function hasResult(field) {
+  // The result of an apply batch has no list that is always there: its `status` marks it.
+  const type = field === "status" ? "string" : "object";
+  return /** @type {(value: unknown) => value is Json} */ (
+    (value) => isRecord(value) && typeof value[field] === type && (type === "string" || Array.isArray(value[field]))
+  );
 }
 
 /** @param {string} text */
@@ -136,7 +140,7 @@ const runError = (who, cause) => `the ${who} run ended with an error (${sanitize
  * @returns {Json}
  */
 function extractObject(raw, field, who) {
-  const wanted = hasList(field);
+  const wanted = hasResult(field);
   const text = String(raw || "")
     .replace(/^\uFEFF/, "")
     .trim();

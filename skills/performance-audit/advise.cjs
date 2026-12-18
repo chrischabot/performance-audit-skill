@@ -20,11 +20,14 @@ const planner = require("./unit-review/plan-units.cjs");
 const repoEvidence = require("./unit-review/repo-evidence.cjs");
 
 const COST = Object.freeze({
-  agentMinutes: 4.0,
+  // From an audit of 212 units: 396 agents, each about 7 minutes, 2.8 findings and 3.2 leads or open items for a unit.
+  agentMinutes: 7.0,
   fixedMinutes: 8,
   parallel: 4,
-  itemsPerUnit: 2.2,
-  findingsPerUnit: 0.9,
+  itemsPerUnit: 3.6,
+  findingsPerUnit: 2.8,
+  /** Findings that the cross-unit passes add, for each finding of the units. */
+  crossFindings: 0.5,
   crossItemsPerPrompt: 40,
   hotpathFlows: 14,
   unitsPerVariant: 5,
@@ -262,6 +265,13 @@ function advise(opts) {
       detail: "Runs when second check yields >= 2 multiplier findings; traces multiplicative hot-path chains",
     });
     totalAgents += 1;
+    const checkAgents = Math.ceil((units * COST.findingsPerUnit * COST.crossFindings) / 10);
+    steps.push({
+      name: "Second check of the cross-unit findings",
+      agents: checkAgents,
+      detail: "Independent skeptic checks of what the passes above add",
+    });
+    totalAgents += checkAgents;
     steps.push({
       name: "Final ranked report",
       agents: 0,

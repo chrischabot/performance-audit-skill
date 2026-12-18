@@ -23,8 +23,16 @@ const edit = fc.oneof(
 const batch = fc.record({
   targets: fc.uniqueArray(fc.constantFrom(...FILES), { minLength: 1, maxLength: 2 }),
   edits: fc.array(edit, { maxLength: 6 }),
-  keep: fc.boolean(),
+  named: fc.uniqueArray(fc.constantFrom(...FILES), { maxLength: 2 }),
+  end: fc.constantFrom("patch", "restore", "restore all"),
 });
+
+/** The index entries of the files that `wanted` accepts. */
+const staged = (repo, wanted) =>
+  git(repo, "ls-files", "-s")
+    .toString("utf8")
+    .split("\n")
+    .filter((line) => line && wanted(line.split("\t")[1]));
 
 const git = (repo, ...args) => execFileSync("git", ["-C", repo, ...args], { stdio: ["ignore", "pipe", "pipe"] });
 
@@ -93,7 +101,7 @@ function newRepo() {
 }
 
 describe("snapshot.cjs save/restore against a model of the working tree", () => {
-  it("a reverted batch leaves the tree exactly as it was at save, whatever earlier batches and the user did", () => {
+  it("puts back exactly the files of the batch, or with --all the whole tree, whatever else changed meanwhile", () => {
     fc.assert(
       fc.property(
         fc.array(edit, { maxLength: 4 }),
@@ -112,19 +120,37 @@ describe("snapshot.cjs save/restore against a model of the working tree", () => 
               }),
             );
             batches.forEach((b, i) => {
-              const opts = { plan, repo, batch: `a00${i}`, extra: [] };
+              const opts = { plan, repo, batch: `a00${i}`, extra: b.named, all: b.end === "restore all" };
+              const own = (f) => b.targets.includes(f) || b.named.includes(f);
               const before = treeOf(repo);
+              const indexBefore = staged(repo, own);
               snapshot.saveSnapshot(opts);
               for (const e of b.edits) applyEdit(repo, e);
               const edited = treeOf(repo);
+              const othersStaged = staged(repo, (f) => !own(f));
               const inNested = (f) => /^(tmp-clone|src\/vendored)\//.test(f);
               const gitView = (entry) => entry?.replace(/^file:(\d)\d\d:/, (_, owner) => `file:${Number(owner) & 1}:`);
-              if (b.keep) {
-                const { changedFiles } = snapshot.savePatch(opts);
-                const expected = [...new Set([...Object.keys(before), ...Object.keys(edited)])]
-                  .filter((f) => !f.endsWith("/") && !inNested(f) && gitView(before[f]) !== gitView(edited[f]))
+              const changed = (wanted) =>
+                [...new Set([...Object.keys(before), ...Object.keys(edited)])]
+                  .filter((f) => !f.endsWith("/") && !inNested(f) && wanted(f))
+                  .filter((f) => gitView(before[f]) !== gitView(edited[f]))
                   .sort();
-                assert.deepEqual([...changedFiles].sort(), expected, "savePatch names every changed file");
+              if (b.end === "patch") {
+                const { changedFiles, others } = snapshot.savePatch(opts);
+                assert.deepEqual([...changedFiles].sort(), changed(own), "the patch holds the files of the batch");
+                for (const f of changed((x) => !own(x))) assert.ok(others.includes(f), `${f} is named as not included`);
+              } else if (b.end === "restore") {
+                snapshot.restoreSnapshot(opts);
+                const restored = treeOf(repo);
+                for (const f of FILES) {
+                  if (own(f)) assert.equal(gitView(restored[f]), gitView(before[f]), `${f} is as it was at save`);
+                  else assert.equal(restored[f], edited[f], `${f} belongs to someone else`);
+                }
+                assert.deepEqual(staged(repo, own), indexBefore);
+                assert.deepEqual(
+                  staged(repo, (f) => !own(f)),
+                  othersStaged,
+                );
               } else {
                 snapshot.restoreSnapshot(opts);
                 const restored = treeOf(repo);

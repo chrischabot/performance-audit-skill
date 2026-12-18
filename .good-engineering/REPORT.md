@@ -67,12 +67,32 @@ Gemini 4 Neon read the whole skill after this run. Each point below was confirme
 - **The CI examples** never posted a comment and started the agent without the read-only limits. A test now runs both diff-review examples, with a stub agent.
 - **Advice was out of date** for nginx, Django, SQLAlchemy, Prisma, Go, Next.js and Vite, and lacked warnings for reader-writer locks, `mmap` and `sendfile` over TLS.
 
+## Defects that the first real audit found, now fixed
+
+Gemini 4 Neon used the version of that morning on a C++ game of 1,590 files, in a checkout that other agents were editing too. It kept 7 of its first 12 batches: six cut time by 6% to 66%, one cut memory by 1.4%. One of them (`a031`) had three samples that overlap the old version, which the gate now refuses. The logs of that run showed the points below.
+
+- **A revert could take someone else's work with it.** `restore` put back every changed file of the checkout, deleted files that were new since the save, and reset files that somebody else had begun to edit. It now touches only the files of the batch, and lists the others.
+- **The second check never saw a profile that lay outside the repository.**
+- **`report.md` stopped after 200 findings** without saying so.
+- **Checks for the wrong kind of program.** 207 of 212 units got database checks and 88 got browser checks. With the same files the numbers are now 13 and 0.
+- **The agent wrote its own tools**: a benchmark script that alternates the versions, some 15 progress queries, and shell pipelines that a restart broke. `run-bench.cjs`, `status.cjs` and `run-audit.cjs` replace them.
+- **The estimate was wrong by a factor of three**: 1.6 hours became 5.2. It is recalibrated from this run.
+- **Prompts and reports were too large.** Measured on the data of that run:
+
+| Text | Before | After |
+|---|---|---|
+| Cross-unit prompts, all together | 13.3 MB | 2.6 MB |
+| The chain prompt | 2.3 MB | 37 KB |
+| `FINAL-REPORT.md` | 2.3 MB | 439 KB |
+| One apply packet, on average | 27.7 KB | 11 KB |
+| `SKILL.md`, read in every session | 15.0 KB | 6.6 KB |
+
 ## Limits
 
-- The apply gate checks the numbers that an agent writes down. It does not run the benchmark itself.
-
+- The apply gate checks numbers. With `run-bench.cjs` they are measured by the script; without it an agent writes them down, and the report says which of the two happened.
+- `run-audit.cjs` has run with a stub agent only, not with a real agent program.
 - CI passes on GitHub since the first push (2026-12-18), on Linux only. Windows is not tested.
-- No real agent program was started. The evals used sub-agents of the session that wrote this.
+- The gate starts no real agent program. The evals used sub-agents of the session that wrote this.
 - The container kit was built and run once by hand (planning on a read-only mount); the gate only lints it.
 
 ## Cadence

@@ -2,9 +2,12 @@
 "use strict";
 
 /**
- * Saves the working tree before an optimisation batch, puts it back when the batch is reverted, and records a patch
- * when it is kept. The snapshot covers every path that git can see: the files of the batch, modified files, untracked
- * files, and the index. So a revert never loses an earlier kept batch or the user's own uncommitted work.
+ * Saves the working tree before an optimisation batch, puts the files of the batch back when it is reverted, and
+ * records a patch when it is kept.
+ *
+ * Other people and agents can work in the same checkout during a batch. So `restore` and `patch` touch only the files
+ * of the batch and those named with --extra, and list every other path that changed since the save. With --all,
+ * `restore` puts the whole tree back, which also removes what others did in the meantime.
  *
  * Files that git ignores (build output, caches) are neither saved nor restored.
  */
@@ -19,15 +22,19 @@ const { gitTarget, rethrowRefused } = require("../lib/safe-git.cjs");
 /** @typedef {{ kind: "absent" } | { kind: "file"; sha256: string; mode: number } | { kind: "link"; target: string } | { kind: "other" }} Entry */
 /** @typedef {Entry & { backup?: string }} SavedEntry */
 /** @typedef {{ head: string | null; index: string | null; dirty: string[]; untracked: string[] }} GitState */
-/** @typedef {{ version: 2; plan_id: string | null; batch_id: string; saved_at: string; is_git: boolean; head: string | null; has_index: boolean; files: Record<string, SavedEntry> }} Manifest */
-/** @typedef {{ plan: string; batch: string; repo: string; extra: string[] }} SnapshotOptions */
+/** @typedef {{ version: 2; plan_id: string | null; batch_id: string; saved_at: string; is_git: boolean; head: string | null; has_index: boolean; batch_files?: string[]; files: Record<string, SavedEntry> }} Manifest */
+/** @typedef {{ plan: string; batch: string; repo: string; extra: string[]; all?: boolean }} SnapshotOptions */
 
 const ACTIONS = /** @type {const} */ (["save", "restore", "patch"]);
 const GIT_BUFFER = { maxBuffer: 256 * 1024 * 1024 };
 
 /** @param {string[]} argv */
 function parseArgs(argv) {
-  const args = readArgs(argv, { values: ["--plan", "--batch", "--repo", "--action"], lists: ["--extra"] });
+  const args = readArgs(argv, {
+    values: ["--plan", "--batch", "--repo", "--action"],
+    lists: ["--extra"],
+    flags: ["--all"],
+  });
   args.required("--action");
   return {
     plan: path.resolve(args.required("--plan")),
@@ -35,6 +42,7 @@ function parseArgs(argv) {
     repo: path.resolve(args.required("--repo")),
     action: args.choice("--action", ACTIONS, "save"),
     extra: args.list("--extra"),
+    all: args.flag("--all"),
   };
 }
 
@@ -124,17 +132,17 @@ const sameForGit = (a, b) =>
 /**
  * Puts one path into the state of `entry`. The old path is removed first, so nothing is written through a link.
  * @param {string} full
- * @param {SavedEntry} entry
- * @param {string} backups
+ * @param {Entry} entry
+ * @param {Buffer | null} data
  */
-function writeEntry(full, entry, backups) {
+function writeEntry(full, entry, data) {
   if (entry.kind === "other") return;
   fs.rmSync(full, { recursive: true, force: true });
   if (entry.kind === "absent") return;
   fs.mkdirSync(path.dirname(full), { recursive: true });
   if (entry.kind === "link") fs.symlinkSync(entry.target, full);
   else {
-    fs.copyFileSync(path.join(backups, entry.backup ?? ""), full);
+    fs.writeFileSync(full, data ?? "");
     fs.chmodSync(full, entry.mode);
   }
 }
@@ -178,6 +186,7 @@ function saveSnapshot(opts) {
     is_git: state !== null,
     head: state?.head ?? null,
     has_index: Boolean(state?.index),
+    batch_files: [...batch.files, ...opts.extra].map((f) => safePath(opts.repo, f)),
     files,
   };
   fs.writeFileSync(path.join(dir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
@@ -225,12 +234,76 @@ function removeEmptyParents(repo, rel) {
   }
 }
 
-/** @param {SnapshotOptions} opts */
-function restoreSnapshot(opts) {
+/**
+ * The paths that belong to the batch, and the paths outside it that changed since the save.
+ * @param {SnapshotOptions} opts
+ * @param {Manifest} manifest
+ */
+function batchScope(opts, manifest) {
+  const own = new Set([...(manifest.batch_files ?? []), ...opts.extra.map((f) => safePath(opts.repo, f))]);
+  const state = manifest.is_git ? gitState(opts.repo) : null;
+  const seen = new Set([...Object.keys(manifest.files), ...(state?.dirty ?? []), ...(state?.untracked ?? [])]);
+  const others = [...seen].filter((rel) => {
+    if (own.has(rel)) return false;
+    const saved = manifest.files[rel];
+    return !saved || !sameEntry(readEntry(path.join(opts.repo, rel)), saved);
+  });
+  return { own: [...own], others: others.sort(), state };
+}
+
+/**
+ * Gives paths the entries that they had in the saved index, and leaves what others staged alone.
+ * @param {SnapshotOptions} opts
+ * @param {Manifest} manifest
+ * @param {string[]} paths
+ */
+function restoreIndexEntries(opts, manifest, paths) {
+  if (!manifest.has_index || !paths.length) return;
+  const env = { GIT_INDEX_FILE: path.join(snapshotDir(opts), "index") };
+  const list = (/** @type {{ env?: Record<string, string> }} */ options) =>
+    gitTarget(opts.repo, ["--literal-pathspecs", "ls-files", "-s", "-z", "--", ...paths], options).toString("utf8");
+  const saved = list({ env });
+  if (saved === list({})) return;
+  const remove = paths.map((rel) => `0 ${"0".repeat(40)}\t${rel}\0`).join("");
+  gitTarget(opts.repo, ["update-index", "-z", "--index-info"], {
+    input: remove + saved,
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+}
+
+/**
+ * Puts the files of the batch back, and nothing else.
+ * @param {SnapshotOptions} opts
+ */
+function restoreBatch(opts) {
+  const manifest = readManifest(opts);
+  const { own, others } = batchScope(opts, manifest);
+  /** @type {string[]} */
+  const restored = [];
+  /** @type {string[]} */
+  const removed = [];
+  for (const rel of own) {
+    const full = path.join(opts.repo, safePath(opts.repo, rel));
+    const { entry, data } = contentAtSave(opts, manifest, rel);
+    // An unchanged file keeps its modification time, so a build tool does not compile it again.
+    const same = manifest.files[rel] ? sameEntry : sameForGit;
+    if (same(readEntry(full), entry)) continue;
+    writeEntry(full, entry, data);
+    if (entry.kind === "absent") removeEmptyParents(opts.repo, rel);
+    (entry.kind === "absent" ? removed : restored).push(rel);
+  }
+  restoreIndexEntries(opts, manifest, own);
+  return { restored, removed, others };
+}
+
+/**
+ * Puts the whole working tree back, and removes every path that is new since the save.
+ * @param {SnapshotOptions} opts
+ */
+function restoreAll(opts) {
   const manifest = readManifest(opts);
   const before = stateSinceSave(opts, manifest);
   const dir = snapshotDir(opts);
-  const backups = path.join(dir, "files");
   const saved = new Map(Object.entries(manifest.files));
   /** @type {string[]} */
   const restored = [];
@@ -252,7 +325,7 @@ function restoreSnapshot(opts) {
   for (const [rel, entry] of saved) {
     const full = path.join(opts.repo, safePath(opts.repo, rel));
     if (sameEntry(readEntry(full), entry)) continue;
-    writeEntry(full, entry, backups);
+    writeEntry(full, entry, contentAtSave(opts, manifest, rel).data);
     if (entry.kind === "absent") removeEmptyParents(opts.repo, rel);
     (entry.kind === "absent" ? removed : restored).push(rel);
   }
@@ -268,13 +341,16 @@ function restoreSnapshot(opts) {
   const extra = [...(after?.dirty ?? []), ...(after?.untracked ?? [])].filter((rel) => !saved.has(rel));
   if (wrong.length || extra.length)
     throw new Error(
-      `restore of batch ${opts.batch} is not complete: ${[...wrong.map(([rel]) => rel), ...extra].join(", ")} still differ; the saved copies are in ${backups}`,
+      `restore of batch ${opts.batch} is not complete: ${[...wrong.map(([rel]) => rel), ...extra].join(", ")} still differ; the saved copies are in ${path.join(dir, "files")}`,
     );
-  return { restored, removed };
+  return { restored, removed, others: /** @type {string[]} */ ([]) };
 }
 
+/** @param {SnapshotOptions} opts */
+const restoreSnapshot = (opts) => (opts.all ? restoreAll(opts) : restoreBatch(opts));
+
 /**
- * The bytes a path had at save. A path outside the snapshot was unchanged from HEAD then.
+ * The bytes a path had at save. A path outside the snapshot was unchanged from the commit of that time.
  * @param {SnapshotOptions} opts
  * @param {Manifest} manifest
  * @param {string} rel
@@ -286,9 +362,10 @@ function contentAtSave(opts, manifest, rel) {
     const data = saved.backup ? fs.readFileSync(path.join(snapshotDir(opts), "files", saved.backup)) : null;
     return { entry: saved, data };
   }
-  const [mode = ""] = gitTarget(opts.repo, ["ls-tree", "HEAD", "--", rel]).toString("utf8").split(" ", 1);
+  if (!manifest.head) return { entry: { kind: "absent" }, data: null };
+  const [mode = ""] = gitTarget(opts.repo, ["ls-tree", manifest.head, "--", rel]).toString("utf8").split(" ", 1);
   if (!mode) return { entry: { kind: "absent" }, data: null };
-  const data = gitTarget(opts.repo, ["show", `HEAD:${rel}`], GIT_BUFFER);
+  const data = gitTarget(opts.repo, ["show", `${manifest.head}:${rel}`], GIT_BUFFER);
   if (mode === "120000") return { entry: { kind: "link", target: data.toString("utf8") }, data: null };
   return { entry: { kind: "file", sha256: sha256(data), mode: mode === "100755" ? 0o755 : 0o644 }, data };
 }
@@ -299,8 +376,7 @@ function contentAtSave(opts, manifest, rel) {
  */
 function savePatch(opts) {
   const manifest = readManifest(opts);
-  const state = stateSinceSave(opts, manifest);
-  const candidates = new Set([...Object.keys(manifest.files), ...(state?.dirty ?? []), ...(state?.untracked ?? [])]);
+  const { own, others } = batchScope(opts, manifest);
   const dir = snapshotDir(opts);
   const trees = path.join(dir, "trees");
   fs.rmSync(trees, { recursive: true, force: true });
@@ -310,7 +386,7 @@ function savePatch(opts) {
   const changedFiles = [];
   /** @type {Record<string, string>} */
   const postHashes = {};
-  for (const rel of [...candidates].sort()) {
+  for (const rel of own.sort()) {
     const full = path.join(opts.repo, safePath(opts.repo, rel));
     const now = readEntry(full);
     const { entry: then, data } = contentAtSave(opts, manifest, rel);
@@ -330,7 +406,7 @@ function savePatch(opts) {
     path.join(dir, "post-batch.json"),
     `${JSON.stringify({ batch_id: opts.batch, saved_at: new Date().toISOString(), changed_files: changedFiles, post_hashes: postHashes }, null, 2)}\n`,
   );
-  return { patchFile, changedFiles, postHashes };
+  return { patchFile, changedFiles, postHashes, others };
 }
 
 /**
@@ -363,6 +439,20 @@ function diffTrees(trees) {
   }
 }
 
+const SHOWN_OTHERS = 20;
+
+/**
+ * Names the changes that the batch does not own: a forgotten --extra, or the work of someone else.
+ * @param {string[]} others
+ */
+function reportOthers(others) {
+  if (!others.length) return;
+  const more = others.length > SHOWN_OTHERS ? ` and ${others.length - SHOWN_OTHERS} more` : "";
+  process.stderr.write(
+    `snapshot: ${others.length} other path(s) changed since the save and were left alone: ${others.slice(0, SHOWN_OTHERS).join(", ")}${more}. If this batch changed one of them (a test, a guard), run this again with --extra <path> for each.\n`,
+  );
+}
+
 /** @param {ReturnType<typeof parseArgs>} opts */
 function run(opts) {
   if (opts.action === "save") {
@@ -373,13 +463,15 @@ function run(opts) {
         "snapshot: warning: not a git checkout: only the files of the batch and --extra paths can be restored\n",
       );
   } else if (opts.action === "restore") {
-    const { restored, removed } = restoreSnapshot(opts);
+    const { restored, removed, others } = restoreSnapshot(opts);
     process.stdout.write(
-      `snapshot (restore ${opts.batch}): restored ${restored.length} path(s), removed ${removed.length}; the working tree is as it was at save\n`,
+      `snapshot (restore ${opts.batch}): restored ${restored.length} path(s), removed ${removed.length}; ${opts.all ? "the working tree is" : "the files of the batch are"} as at save\n`,
     );
+    reportOthers(others);
   } else {
-    const { patchFile, changedFiles } = savePatch(opts);
+    const { patchFile, changedFiles, others } = savePatch(opts);
     process.stdout.write(`snapshot (patch ${opts.batch}): ${changedFiles.length} changed file(s) -> ${patchFile}\n`);
+    reportOthers(others);
   }
   return 0;
 }
@@ -387,7 +479,7 @@ function run(opts) {
 const main = cliMain({
   name: "snapshot",
   usage:
-    "Usage: node snapshot.cjs --plan <apply-plan.json> --batch <a001> --repo <dir> --action save|restore|patch [--extra <relpath>]...",
+    "Usage: node snapshot.cjs --plan <apply-plan.json> --batch <a001> --repo <dir> --action save|restore|patch [--extra <relpath>]... [--all]",
   parse: parseArgs,
   run,
 });

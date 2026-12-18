@@ -1,8 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Result of one optimisation batch",
+  "description": "record-apply.cjs takes the IDs from the plan, files_modified from the recorded patch, and measurement from results/<batch>.bench.json when they are left out.",
   "type": "object",
-  "required": ["plan_id", "batch_id", "finding_ids", "catalogue_ids", "status", "reason"],
+  "required": ["status", "reason"],
   "properties": {
     "plan_id": {
       "type": "string",
@@ -118,7 +119,7 @@
     }
   },
   "then": {
-    "required": ["proof", "files_modified", "correctness"],
+    "required": ["correctness"],
     "properties": {
       "files_modified": {
         "minItems": 1
@@ -135,16 +136,14 @@
       }
     },
     "if": {
+      "required": ["proof"],
       "properties": {
         "proof": {
-          "const": "benchmark"
+          "const": "hazard-test"
         }
       }
     },
     "then": {
-      "required": ["measurement"]
-    },
-    "else": {
       "required": ["hazard_proof"]
     }
   },

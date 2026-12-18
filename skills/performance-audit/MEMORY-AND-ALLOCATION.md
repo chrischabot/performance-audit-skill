@@ -1,5 +1,5 @@
 # Part 4: Memory and Allocation
-Signals: alloc*, malloc, calloc, realloc, memcpy, memmove, clone, deepcopy, structuredClone, buffer, bytebuffer, ring_?buffer, ringbuffer, slice, stream, arena, sync_?pool, weakref, weakmap, mmap, gc, heap, rss, retain, leak, addEventListener, removeEventListener, subscribe, unsubscribe, setInterval, clearInterval, stringbuilder, utf8, utf16, readFile, readFileSync, readAll
+Signals: alloc*, malloc, calloc, realloc, memcpy, memmove, clone, deepcopy, structuredClone, buffer, bytebuffer, ring_?buffer, ringbuffer, slice, stream, arena, sync_?pool, weakref, weakmap, mmap, gc, heap, rss, retain, leak, addEventListener, removeEventListener, subscribe, unsubscribe, setInterval, clearInterval, stringbuilder, utf8, utf16, readFile, readFileSync, readAll, push_back, emplace_back, make_shared, make_unique, shared_ptr, unordered_map, std::string, std::vector, std::map
 Path signals: mem, alloc, pool, arena, buffer, ring, stream, parser, codec, runtime
 
 #### When to use this file
@@ -16,7 +16,7 @@ Reach for this file when code handles buffers, streams, parsers, large payloads,
 ```
 
 ## Hot-path allocation and copying performance classes
-Signals: alloc*, clone, copy, slice, buffer, concat, format, string, builder, spread, pool, arena, scratch, temporary, bytes
+Signals: alloc*, clone, copy, slice, buffer, concat, format, string, builder, spread, pool, arena, scratch, temporary, bytes, push_back, emplace_back, make_shared, make_unique, vector, reserve
 
 **[4.1] Allocations on hot paths**
 Each allocation costs time in the allocator and later in reclamation, and scatters data across memory. Using the allocation profile (or hot-loop inspection), look for per-iteration or per-request allocation of temporary objects, closures, boxed numbers, intermediate arrays, formatted strings, and error objects created on paths where no error occurs. The aim is for the hot path to allocate nothing, or a small fixed amount.

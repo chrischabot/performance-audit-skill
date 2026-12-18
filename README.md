@@ -35,7 +35,7 @@ Every finding carries five required facts so you can judge whether it is worth a
 | **Diff review** | Reviewing a PR, branch, or uncommitted diff (locally or in CI) | Pass/fail gate, Markdown PR comment, SARIF, GitLab Code Quality, and optional second check. |
 | **Full codebase scan** | Auditing a repository or subsystem end to end (read-only) | `FINAL-REPORT.md`, `final.json`, `baseline.json`, and SARIF. |
 | **Deep lane audit** | Exhaustive domain-by-domain coverage with a deterministic ledger and local benchmark checks | `coverage-ledger.json`, schema-validated `findings.json`, `REPORT.md`, `FINDINGS-DETAIL.md`, `NEEDS-VALIDATION.md`. |
-| **Apply mode** | Implementing fixes from a completed scan | Amdahl-ranked, file-isolated batches -> Part 1 baseline -> minimal fix -> tests + differential benchmarks -> automatic revert of non-wins -> regression guards -> `APPLY-REPORT.md`. |
+| **Apply mode** | Implementing fixes from a completed scan | Small measured batches: each one is kept with proof and a guard, or reverted. `APPLY-REPORT.md`. |
 
 ### What it checks
 
@@ -61,11 +61,13 @@ Core checks (algorithms, data structures, and removing unnecessary work) run on 
 
 ### Scanning a codebase
 
-1. **Plan (`advise.cjs` + `unit-review/plan-units.cjs`).** Inspects the repository read-only, detects existing tests/benchmarks/profilers and domain signals, estimates agent count and runtime, and splits source files into ~12-file units. Each packet receives the universal checks plus only the companion domains, framework defaults, and optional `.performance-audit/context.md` topics relevant to its files.
-2. **Parallel unit review & merge (`unit-review/merge-units.cjs`).** Read-only reviewers inspect each unit in two passes (hot work that is present; absent bounds, batching, caches, or removable work). The merger deduplicates findings, checks locations, and writes `findings.json`, `report.md`, `baseline.json`, and SARIF.
-3. **Independent verification (`unit-review/verify.md`).** A fresh read-only skeptic checks every finding for real reachability, input bounds, existing mitigations, and Amdahl significance — classifying each as `confirmed`, `multiplier`, `refuted`, `negligible`, or `unclear`.
-4. **Cross-unit passes (`unit-review/cross-unit.cjs`).** Resolves leads and open scale conditions across files, traces end-to-end hot flows, compares peer entry points/queries for missing limits or timeouts, checks past performance-fix git commits for missed siblings, runs variant search on confirmed bottlenecks, and spots compounding multiplier chains.
-5. **Final report (`unit-review/final-report.cjs`).** Combines every pass (or repeated runs via `--also`) into one ranked `FINAL-REPORT.md` and `final.json`, keeping confirmed bottlenecks, multipliers, owner questions, and refuted/negligible items separate.
+`run-audit.cjs` runs the whole scan with one command, and resumes when it is interrupted. `status.cjs` says how far it is and what it knows about a file.
+
+1. **Plan.** The files are split into units of about 12. Each packet gets the checks that fit its code: a Rust worker gets locking checks, an API with an ORM gets database checks. With `--hot-only`, only the hot paths of your performance profile are read.
+2. **Review.** One read-only agent reads each unit completely.
+3. **Second check.** Fresh agents try to disprove every finding: `confirmed`, `multiplier`, `refuted`, `negligible` or `unclear`.
+4. **Cross-unit passes.** They answer what a unit could not decide, follow requests from end to end, compare entry points with their peers, and look for more places like past fixes and confirmed findings.
+5. **Report.** One ranked `FINAL-REPORT.md`, with every detail in `final.json`.
 
 The saved `baseline.json` feeds both **diff review** (PRs only report regressions introduced, reopened, or amplified by the change) and **incremental audits** (`--baseline --stale-only` re-reviews only units whose files changed).
 
@@ -73,9 +75,9 @@ The saved `baseline.json` feeds both **diff review** (PRs only report regression
 
 Apply mode runs **only when you explicitly ask for edits**:
 
-1. `apply/plan-apply.cjs` verifies a clean working tree and matching commit, filters `final.json` (or `findings.json`) to confirmed findings, ranks them by verified severity and then by leverage tier, keeps multi-file root-cause groups together, excludes Part 5 hardware micro-optimisations (except compiler/build config `5.8`) unless `--include-tier4` is passed, and defers conditional `holds_if` findings unless `--include-conditional` is passed.
-2. For each batch sequentially, `apply/snapshot.cjs --action save` snapshots the working tree before editing, the agent captures a reproducible baseline, implements the smallest clean fix, runs real tests/type-checks/lint, re-measures with the exact same benchmark (or hazard reproduction test), **keeps** only proven wins (`--action patch`), **reverts** non-wins safely via `--action restore` without touching earlier kept batches, and adds a regression guard.
-3. `apply/record-apply.cjs` checks every result. The agent reports raw benchmark samples, and the script computes the change: a batch is kept only when a rank test puts it above noise (p < 0.01, median moved at least 2%), no side metric such as memory or p99 got worse, a real test command passed, and the recorded patch matches the files listed. It writes `apply-log.json` and `APPLY-REPORT.md`, with a one-line undo for each kept batch.
+1. **Plan** (`plan-apply.cjs`). Confirmed findings become small batches: highest severity first, then hot paths, then leverage. `--exclude` leaves out files that someone else is working on.
+2. **Change and measure** (`snapshot.cjs`, `run-bench.cjs`). The agent makes the smallest fix and runs the tests. `run-bench.cjs` alternates the old and the new version and says whether the gain is real. No gain: the files of the batch go back to what they were, and nobody else's work in the checkout is touched.
+3. **Record** (`record-apply.cjs`). A script decides from the samples, not from what the agent says: the gain must be above noise (p < 0.01 and at least 2%), the slowest runs and the side effects may not get worse, and a real test must pass. `APPLY-REPORT.md` has a one-line undo for each batch.
 
 For isolated runs (especially deep profiling or Apply-mode benchmarks), see [`containers/README.md`](containers/README.md).
 
@@ -137,26 +139,15 @@ scan this codebase for performance bottlenecks and apply the confirmed Tier 1 an
 SKILL=~/Projects/performance-audit-skill/skills/performance-audit
 OUT=~/perf-audits/my-project
 
-# 1. Inspect repo, Part 1 tooling, domain signals, and estimate cost
+# Estimate the agents and the hours
 node "$SKILL/advise.cjs" --repo .
 
-# 2. Plan read-only unit packets
-node "$SKILL/unit-review/plan-units.cjs" --repo . --out "$OUT/plan"
+# Audit, and look how far it is
+node "$SKILL/run-audit.cjs" --repo . --out "$OUT" --harness claude --model <model> --yes
+node "$SKILL/status.cjs" --out "$OUT"
 
-# 3. Run reviewers (subagents or delegate/run-agents.cjs), merge, and generate second-check packets
-node "$SKILL/unit-review/merge-units.cjs" --plan "$OUT/plan/plan.json" --results "$OUT/results" --out "$OUT/report" --repo . --sarif "$OUT/report/audit.sarif" --check-packets "$OUT/check-packets" --check-severity low
-
-# 4. Run fresh read-only checkers on $OUT/check-packets/ -> $OUT/check-results/, then apply verdicts
-node "$SKILL/unit-review/merge-units.cjs" --plan "$OUT/plan/plan.json" --results "$OUT/results" --out "$OUT/report" --repo . --verdicts "$OUT/check-results" --check-severity low
-
-# 5. Build final ranked report and combined baseline.json
-node "$SKILL/unit-review/final-report.cjs" --out "$OUT" --repo .
-
-# 6. Plan, snapshot, apply, and validate measured optimisation batches (only when applying fixes)
+# Apply the confirmed findings, one measured batch at a time
 node "$SKILL/apply/plan-apply.cjs" --findings "$OUT/final.json" --repo . --out "$OUT/apply"
-# Before each batch: node "$SKILL/apply/snapshot.cjs" --plan "$OUT/apply/apply-plan.json" --batch a001 --repo . --action save
-# After each batch:  --action patch (kept) or --action restore (reverted)
-node "$SKILL/apply/record-apply.cjs" --plan "$OUT/apply/apply-plan.json" --results "$OUT/apply/results" --out "$OUT/apply" --repo .
 ```
 
 ### Working on the skill itself

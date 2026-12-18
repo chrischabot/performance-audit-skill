@@ -129,6 +129,8 @@ export interface SymlinkChoice {
 export interface Checkout {
   sparse?: number;
   lfs_pointers?: number;
+  /** Files left out by --hot-only. */
+  cold?: number;
   shallow?: boolean;
 }
 
@@ -334,6 +336,8 @@ export interface ApplyBatch {
   top_severity: Severity;
   catalogue_ids: string[];
   finding_ids: string[];
+  /** Files with other content than the reviewers read. */
+  changed_since_audit?: string[];
   packet: string;
 }
 

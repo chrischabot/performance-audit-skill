@@ -1,87 +1,47 @@
-# Apply one measured performance optimisation batch
+# Apply measured performance optimisations
 
-You are applying ONE isolated performance optimisation batch to this repository. Follow these two governing principles:
+You apply the optimisation batches of a plan to this repository, one after the other. Each batch is a small change that must prove itself:
 
-1. **Reading code produces candidates; only measurement produces findings.** Measure a reproducible baseline BEFORE editing source code, then re-measure AFTER editing with the exact same benchmark, profiler, query plan, or size check.
-2. **Preserve correctness, safety, and simplicity.** Never keep a change that breaks tests, weakens durability/security/consistency silently, or fails to produce a clear win above measurement noise (unless it closes a verified structural hazard such as an unbounded memory leak, missing timeout, or ReDoS proved by a regression/stress test using `proof: "hazard-test"`).
+1. **Only measurement decides.** Reading code found the candidates. A change stays only when a benchmark shows a gain above noise, or when a test shows that a hazard (a leak, a missing timeout, a runaway regular expression) is closed. Many batches will not show a gain. Reverting those is the job done well.
+2. **Correctness comes first.** Never keep a change that breaks a test, or that silently weakens durability, security or consistency.
 
 ## Rules
 
 - {{DATA_RULE}}
 - {{SECRET_RULE}}
-- Touch ONLY the target files listed in this batch (plus tests, benchmarks, and regression guards for them). Do not refactor unrelated code.
-- Never commit (a snapshot cannot undo a commit, and `restore` refuses), push, publish, or benchmark against production/external services unless explicitly instructed by the user.
-- **Snapshot before editing:** Run the `apply/snapshot.cjs --action save` command shown in the batch header BEFORE making any edit.
-- **Safe revert on failure:** If the batch fails tests or fails the keep-or-revert gate, NEVER run raw `git checkout -- <file>` (which destroys earlier kept batches on the same file or unrelated edits). Run `apply/snapshot.cjs --action restore`, which puts back every file, symbolic link and staged change that git could see at save and removes files the batch created, then record `"status": "reverted"` with `"files_modified": []`.
-- **Save the patch last:** When keeping a batch, finish every edit first, including the regression guard, then run `apply/snapshot.cjs --action patch`, then write the JSON result. `files_modified` must list exactly the files that the patch reports. An edit after the patch is not in it, so the owner could not undo the batch cleanly.
-- **The samples are yours to get right:** `record-apply.cjs` checks the numbers that you write down. It does not run your commands. Record only values that a command printed in this run.
+- Change only the target files of the batch, and tests, benchmarks and guards for them.
+- Other people and agents can work in this checkout at the same time. Never run `git checkout`, `git restore`, `git stash` or `git reset`: they destroy work that is not yours. `snapshot.cjs` puts back the files of your batch and nothing else.
+- Never commit, push, publish, or load a production or external service, unless the user asked for it.
+- Record only what a command printed in this run.
 
 ## Method
 
-1. **Verify current source:** Read each finding in this batch and its surrounding files, callers, and existing tests. If an earlier batch already eliminated the bottleneck, record `"status": "superseded"` and stop.
-2. **Save pre-batch snapshot:** Run `snapshot.cjs --action save` for this batch.
-3. **Capture per-batch baseline (Part 1):**
-   - Run the relevant existing test suite (plus type-check/lint if configured) and confirm it is green before editing.
-   - Run the existing benchmark, profiler, `EXPLAIN`, or bundle/binary size command for the target hot path — or write a focused, repeatable local benchmark with realistic input size and warm-up (`[1.2]`). Run it at least 5 times and keep every value: `measurement.before` holds the raw samples, not a summary. Five a side is the minimum, and proves only a large, clean win: take 10 or more when the values vary. For a count or a size that is the same on every run (queries, bytes, allocations), one value with `"deterministic": true` is enough. A timing, a rate or a CPU share is never deterministic. Also sample any metric that the fix could make worse, such as peak memory for a new cache or p99 latency for a batch. For structural hazards without a throughput metric (a missing timeout, an unbounded leak), run a test that shows the hazard and fails (`proof: "hazard-test"`).
-4. **Implement minimal fix:** Apply the smallest clean source change that resolves the root cause of the finding(s) in this batch without changing unrelated behaviour.
-5. **Verify correctness:** Re-run real test, type-check, and lint commands (never no-op placeholders), and add targeted edge-case tests covering the risks recorded in each finding's `risk` field (e.g., cache invalidation, empty inputs, concurrency races, keyset pagination boundary).
-6. **Re-measure (after):** Run the **exact same** command under the same conditions, at least 5 times, and put the raw values in `measurement.after`. Alternate old and new code when you can, so heat or background load affects both sides. Do not compute a delta: `record-apply.cjs` computes the medians, the change, and whether it is above noise.
-7. **Decide keep, revert, or defer:**
-   - `kept`: real correctness tests pass AND either (a) `proof: "benchmark"` with an improvement above noise (a rank test at p < 0.01 and a median change of at least 2%), slowest samples that did not get much worse, and no `side_effects` metric that looks worse (5% or more, or p < 0.10), OR (b) `proof: "hazard-test"` with a `hazard_proof` whose `before_result` and `after_result` show that the hazard is closed. Only a check about a hazard accepts (b): {{HAZARD_CHECKS}}. Every other check needs a benchmark.
-   - `reverted`: correctness failed, tail latency/memory regressed, or measured gain is inside noise and does not justify added complexity. Run `snapshot.cjs --action restore` cleanly!
-   - `deferred`: requires external infra/migration or breaking API/consistency change needing owner sign-off. Run `snapshot.cjs --action restore` if any scratch edits were made.
-8. **Add the regression guard (`[1.13]`), for a batch that you keep:** add a benchmark, query-count assertion, complexity test, or size budget check that fails when the gain is lost. Then run the correctness commands again, with the guard in place.
-9. **Save the patch, then the result:** run `snapshot.cjs --action patch` for a batch that you keep, and write the JSON result.
+The header of each batch has the exact commands.
 
-## Output
+1. **Check that the problem is still there.** Read the findings, the code, its callers and its tests. An earlier batch may have removed it: record `superseded`. It needs an owner's decision, new infrastructure or a breaking change: record `deferred`.
+2. **Choose the benchmark before you edit.** It must spend a real share of its time in this code: profile it once if you are not sure. Use realistic input sizes. No benchmark reaches the code, and you cannot write a small one: record `deferred` and say what is missing. For a hazard, write the test that shows it and fails.
+3. **Save.** Run the tests, then `snapshot.cjs --action save`. For a compiled program, copy the built binary: it is the "before" version.
+4. **Make the smallest fix** that removes the root cause, and keep the behaviour.
+5. **Test.** Run the real tests, type check and lint. Add tests for the `risk` of each finding.
+6. **Measure with `run-bench.cjs`.** It alternates the old and the new version, compares them, says whether the gain is real, and stores the samples for the record. Name every metric that the fix could make worse as a further `--metric`, such as `rss` for a cache. When the program prints a digest or a result, compare it with `--same-output`. CPU time is the default because elapsed time means little on a busy machine. For an interpreted program, make a copy of the source tree before you edit, and run the "before" version from there.
+7. **Decide:**
+   - `kept`: the tests pass, and `run-bench.cjs` reports a win, or the hazard test passes now. Only a check about a hazard accepts a hazard test as proof: {{HAZARD_CHECKS}}.
+   - `reverted`: anything else. Run `snapshot.cjs --action restore`.
+8. **For a batch that you keep:** add a guard that fails when the gain is lost (`[1.13]`): a query count, an allocation or size budget, a complexity test, a benchmark with a limit. Prefer counts to timings, because they do not flicker. An existing test or limit that already covers it is enough: name it. Run the tests again. Then run `snapshot.cjs --action patch`, with `--extra <path>` for each test or guard outside the target files. The patch is what undoes the batch later, so nothing may be edited after it.
+9. **Write the result** to `results/<batch>.json`.
 
-{{JSON_ONLY}}
+## Result
+
+{{JSON_ONLY}} IDs, changed files and samples come from the plan, the patch and `run-bench.cjs`, so leave them out.
 
 ```json
 {
-  "plan_id": "plan id from batch header",
-  "batch_id": "a001",
-  "finding_ids": ["P-0a1b2c3d4e"],
-  "catalogue_ids": ["2.2"],
   "status": "kept | reverted | deferred | superseded",
-  "proof": "benchmark | hazard-test",
-  "files_modified": ["src/service/matcher.ts"],
-  "measurement": {
-    "command": "the one command that produced both sample sets (required for proof: benchmark)",
-    "metric": "p99 latency",
-    "unit": "ms",
-    "direction": "lower_is_better",
-    "input_scale": "50,000 items, 2 warm-up runs discarded",
-    "deterministic": false,
-    "before": [412.0, 409.5, 418.2, 411.1, 414.7],
-    "after": [29.1, 28.8, 30.4, 29.0, 29.6]
-  },
-  "side_effects": [
-    {
-      "command": "the command that measured a metric this fix could make worse",
-      "metric": "peak RSS",
-      "unit": "MB",
-      "direction": "lower_is_better",
-      "before": [118, 119, 118, 120, 118],
-      "after": [119, 118, 120, 119, 118]
-    }
-  ],
-  "hazard_proof": {
-    "command": "only for proof: hazard-test — exact stress/regression test command",
-    "before_result": "what failed or grew unbounded before the fix",
-    "after_result": "what passed or stayed bounded after the fix"
-  },
-  "correctness": {
-    "commands": ["exact test/lint/typecheck commands"],
-    "passed": true,
-    "notes": "summary of tests run and edge cases verified"
-  },
-  "regression_guard": {
-    "added": true,
-    "location": "test/perf/matcher.bench.ts",
-    "description": "what the guard protects"
-  },
-  "reason": "one or two sentences justifying the keep/revert/defer decision",
-  "risk_check": "how the finding's stated risk was verified or mitigated"
+  "reason": "one or two sentences: why this decision",
+  "correctness": {"commands": ["the test, type check and lint commands that ran"], "passed": true, "notes": "edge cases checked"},
+  "regression_guard": {"added": true, "location": "tests/perf/matcher.test.ts", "description": "what fails when the gain is lost"},
+  "risk_check": "how the risk of the finding was checked"
 }
 ```
+
+`reverted`, `deferred` and `superseded` need only `status` and `reason`. For a hazard, add `"proof": "hazard-test"` and `"hazard_proof": {"command": "the test", "before_result": "how it failed", "after_result": "how it passed"}`. When `run-bench.cjs` cannot run the benchmark, for example on a phone or a remote device, add `"proof": "benchmark"` and `"measurement": {"command": "...", "metric": "...", "unit": "ms", "direction": "lower_is_better", "before": [5 or more samples], "after": [5 or more samples]}`; the report then says that you reported these numbers yourself.

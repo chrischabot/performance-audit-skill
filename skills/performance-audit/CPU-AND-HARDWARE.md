@@ -1,6 +1,7 @@
 # Part 5: CPU and Hardware Sympathy
-Signals: simd, avx, avx2, neon, sse, vectoriz*, cache_?line, align, alignas, alignof, padding, atomic, _Atomic, memory_order, unsafe, raw_?ptr, virtual, dyn, vtable, trait, inline, lto, codegen_?units, pgo, opt_?level, numa, affinity, sched_setaffinity, branch, likely, unlikely, __builtin_expect, modulo, stride, ring_?buffer, ring, crc32, checksum, uint32_t, uint64_t, size_t
-Path signals: simd, kernel, math, codec, crypto, hash, engine, render, sim, physics, dsp, ring, cargo\.toml, cmakelists, makefile
+Signals: simd, avx, avx2, neon, sse, vectoriz*, cache_?line, align, alignas, alignof, memory_order, raw_?ptr, vtable, lto, codegen_?units, pgo, opt_?level, numa, affinity, sched_setaffinity, likely, unlikely, __builtin_expect, stride, ring_?buffer, crc32, checksum
+Weak signals: virtual, inline, branch, unsafe, padding, ring, trait, dyn, atomic, _Atomic, uint32_t, uint64_t, size_t, modulo
+Path signals: simd, kernel, math, codec, crypto, hash, sim, physics, dsp, ring, cargo\.toml, cmakelists, makefile
 
 #### When to use this file
 

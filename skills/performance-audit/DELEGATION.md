@@ -42,17 +42,11 @@ Apply mode ([APPLY-OPTIMIZATIONS.md](APPLY-OPTIMIZATIONS.md)) intentionally edit
 
 ## Script: `delegate/run-agents.cjs`
 
-Zero-dependency multi-harness runner for any prompt directory (`*.md` files):
+Runs one agent for each `*.md` file of a directory. `run-audit.cjs` calls it for every step of an audit. Test the limits of a harness once before a large run:
 
 ```bash
-# 1. Verify isolation
-node "$SKILL_DIR/delegate/run-agents.cjs" --harness <harness> --self-test --yes \
-  --replies "$OUT/results" --repo "$REPO" --model "$MODEL"
-
-# 2. Run unit review packets
-node "$SKILL_DIR/delegate/run-agents.cjs" --harness <harness> \
-  --packets "$OUT/plan/packets" --replies "$OUT/results" \
-  --repo "$REPO" --marker "=== REVIEW DATA ===" --model "$MODEL" --parallel 4
+node "$SKILL_DIR/delegate/run-agents.cjs" --harness <harness> --self-test --yes --replies "$OUT/self-test" --repo "$REPO" --model "$MODEL"
+node "$SKILL_DIR/delegate/run-agents.cjs" --harness <harness> --packets "$OUT/plan/packets" --replies "$OUT/results" --repo "$REPO" --marker "=== REVIEW DATA ===" --model "$MODEL" --parallel 4
 ```
 
-Supported `--harness` values: `opencode`, `claude`, `codex`, `agy`, `copilot`.
+`--harness` is `opencode`, `claude`, `codex`, `agy` or `copilot`, or `command` with any command line. A prompt that has a reply is not run again. If the self-test fails, tell the user what the agent could reach, and do not start the audit without their decision.

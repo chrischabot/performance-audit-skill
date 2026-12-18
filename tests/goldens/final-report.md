@@ -2,7 +2,8 @@
 
 - **Commit:** `<commit>`
 - **Scope:** the repository
-- **Passes run:** round1, variants
+- **Passes run:** round1, entry, hotpath, variants
+- **Ran, nothing to do:** chains, history
 - **Summary:** 3 findings (3 confirmed, 0 unclear), 0 multipliers, 1 owner questions, 1 refuted/negligible
 
 ## 1. Findings (3)

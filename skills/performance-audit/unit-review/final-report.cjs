@@ -45,6 +45,9 @@ const units = require("./merge-units.cjs");
 /** @typedef {SingleRun & MergedParts} MergedRun */
 
 const EXIT_GAPS = 3;
+/** Findings with a full entry in the report. The rest get one line, and final.json has the details of all. */
+const FULL_FINDINGS = 50;
+const REPORTED_AREAS = 10;
 
 /** @type {Readonly<Record<string, string>>} */
 const STEP_LABELS = Object.freeze({
@@ -550,6 +553,29 @@ function mergeRuns(first, repeated) {
   };
 }
 
+/**
+ * Where the findings are, for a report that is too long to read in one go.
+ * @param {Entry[]} findings
+ */
+function areaTable(findings) {
+  /** @type {Map<string, { high: number; all: number }>} */
+  const areas = new Map();
+  for (const f of findings) {
+    const dir = path.posix.dirname(f.file);
+    const area = areas.get(dir) ?? { high: 0, all: 0 };
+    area.all += 1;
+    if (vocab.SEVERITIES.indexOf(f.severity) >= vocab.SEVERITIES.indexOf("high")) area.high += 1;
+    areas.set(dir, area);
+  }
+  const rows = [...areas].sort(([, a], [, b]) => b.high - a.high || b.all - a.all).slice(0, REPORTED_AREAS);
+  return [
+    "| Directory | Critical and high | All |",
+    "|---|---|---|",
+    ...rows.map(([dir, { high, all }]) => `| ${sanitize.codeSpan(dir)} | ${high} | ${all} |`),
+    "",
+  ];
+}
+
 /** @param {Omit<MergedRun, "files">} finalData */
 function renderMarkdown(finalData) {
   const lines = ["# Final Performance & Efficiency Audit Report", ""];
@@ -577,7 +603,8 @@ function renderMarkdown(finalData) {
 
   lines.push("", `## 1. Findings (${finalData.findings.length})`, "");
   if (!finalData.findings.length) lines.push("No confirmed or open performance bottlenecks found.", "");
-  for (const f of finalData.findings) {
+  if (finalData.findings.length > FULL_FINDINGS) lines.push(...areaTable(finalData.findings));
+  for (const f of finalData.findings.slice(0, FULL_FINDINGS)) {
     const verdictTag = f.check ? f.check.verdict : "unchecked";
     const condTag = f.holds_if ? " [CONDITIONAL]" : "";
     const chainTag = f.chain ? " [CHAIN]" : "";
@@ -605,6 +632,16 @@ function renderMarkdown(finalData) {
         `- **Second-check note:** ${sanitize.escapeMd(f.check.reason)}${f.check.evidence ? ` (${sanitize.codeSpan(f.check.evidence)})` : ""}`,
       );
     if (f.also.length) lines.push(`- **Also reported as:** ${f.also.join(", ")}`);
+    lines.push("");
+  }
+
+  const rest = finalData.findings.slice(FULL_FINDINGS);
+  if (rest.length) {
+    lines.push(`### The other ${rest.length} findings`, "", "In the same order. `final.json` has their details.", "");
+    for (const f of rest)
+      lines.push(
+        `- ${sanitize.codeSpan(f.id)} (${f.severity}, [${f.catalogue_id}]${f.holds_if ? ", conditional" : ""}) ${sanitize.codeSpan(`${f.file}:${f.line}`)} — ${sanitize.escapeMd(f.title)}`,
+      );
     lines.push("");
   }
 

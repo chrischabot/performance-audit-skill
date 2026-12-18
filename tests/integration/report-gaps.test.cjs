@@ -91,6 +91,7 @@ describe("reports say what the audit did not cover", () => {
   it("asks the cross-unit pass about each finding that a fact elsewhere can still change, and no other", () => {
     const check = (verdict) => ({ check: { verdict, reason: `is ${verdict}`, evidence: "a.js:1" } });
     const report = path.join(dir, "round1.json");
+    const elsewhere = { ...finding("other/z.js"), id: "elsewhere", ...check("confirmed") };
     const cases = {
       unclear: { confidence: "high", ...check("unclear") },
       conditional: { confidence: "high", ...check("confirmed"), holds_if: "the table is large" },
@@ -100,7 +101,10 @@ describe("reports say what the audit did not cover", () => {
       dismissed: { confidence: "low", ...check("refuted") },
     };
     const findings = Object.entries(cases).map(([id, more]) => ({ ...finding("a.js"), id, ...more }));
-    fs.writeFileSync(report, JSON.stringify({ summary: { units: {} }, findings, leads: [], open: [], notes: [] }));
+    fs.writeFileSync(
+      report,
+      JSON.stringify({ summary: { units: {} }, findings: [...findings, elsewhere], leads: [], open: [], notes: [] }),
+    );
     const out = path.join(dir, "round1");
     crossUnit.writePackets(crossUnit.parseArgs(["--report", report, "--out", out]));
     const packet = fs.readFileSync(path.join(out, "x001.md"), "utf8");
@@ -109,7 +113,66 @@ describe("reports say what the audit did not cover", () => {
       items.map((i) => i.id),
       ["unclear", "conditional", "inferred"],
     );
+    assert.doesNotMatch(packet, /`elsewhere`/, "findings of other files stay out of the packet");
+    assert.match(packet, /1 finding\(s\) in other files are listed in `index\.txt`/);
+    assert.match(fs.readFileSync(path.join(out, "index.txt"), "utf8"), /`other\/z\.js`\n- `elsewhere`/);
     assert.deepEqual(items[0].second_check, { verdict: "unclear", reason: "is unclear" });
-    assert.match(packet, /`settled` \(high, confirmed,/, "the index names each verdict");
+    assert.match(packet, /`settled` line 1, high, confirmed,/, "the index names each verdict");
+  });
+
+  it("reviews only the hot paths when asked, says so, and stops only for links that leave the repository", () => {
+    const file = path.join(dir, "profile.md");
+    fs.writeFileSync(
+      file,
+      "# Profile\n## Hot paths\n### HP1 Loader\n- paths: `a.js`\n### HP2 Other\n- paths: `zz/**`\n",
+    );
+    fs.writeFileSync(path.join(repo, "cold.js"), "export const cold = 1;\n");
+    const out = path.join(dir, "hot");
+    const args = ["--repo", repo, "--out", out, "--profile", file, "--hot-only"];
+    // The repository has a link to a file inside it: no decision is needed.
+    const plan = planner.build(planner.parseArgs(args));
+    assert.deepEqual(
+      plan.units.flatMap((u) => u.files),
+      ["a.js"],
+    );
+    assert.equal(plan.checkout.cold, 1);
+    const packet = fs.readFileSync(path.join(out, "packets/u001.md"), "utf8");
+    assert.match(packet, /### HP1 Loader/);
+    assert.match(packet, /left out here: HP2 Other/);
+    fs.writeFileSync(file, "# Profile without paths\n");
+    assert.throws(() => planner.build(planner.parseArgs(args)), /names no `paths:`/);
+
+    fs.symlinkSync(os.tmpdir(), path.join(repo, "outside"));
+    execFileSync("git", ["-C", repo, "add", "outside"]);
+    assert.throws(() => planner.build(planner.parseArgs(args.slice(0, 4))), /1 tracked symbolic links that leave it/);
+    execFileSync("git", ["-C", repo, "rm", "-qf", "outside"]);
+    fs.rmSync(path.join(repo, "cold.js"));
+  });
+
+  it("gives the second check a profile that is outside the repository", () => {
+    const file = path.join(dir, "outside-profile.md");
+    fs.writeFileSync(file, "# Profile\n## Not wanted\n- N1 no caches\n");
+    const { out } = audit("fifth", { findings: [finding("a.js")] }, ["--profile", file]);
+    const merged = ["--plan", path.join(out, "plan/plan.json"), "--results", path.join(out, "unit")];
+    const checks = path.join(out, "checks");
+    merger.merge(merger.parseArgs([...merged, "--out", path.join(out, "report"), "--check-packets", checks]));
+    assert.match(fs.readFileSync(path.join(checks, "check-001.md"), "utf8"), /N1 no caches/);
+  });
+
+  it("gives the first findings a full entry and every other one a line", () => {
+    const many = Array.from({ length: 60 }, (_, i) => ({
+      ...finding("a.js"),
+      title: `Problem number${i} word${i}`,
+      function: `f${i}`,
+    }));
+    const lines = Array.from({ length: 60 * 20 }, (_, i) => `// ${i}`).join("\n");
+    fs.writeFileSync(path.join(repo, "a.js"), lines);
+    const res = audit("many", { findings: many.map((f, i) => ({ ...f, line: i * 20 + 1 })) });
+    fs.writeFileSync(path.join(repo, "a.js"), "export const a = 1;\n");
+    for (const text of [res.unit, res.final]) {
+      assert.equal(text.match(/^- \*\*Evidence:/gm).length, 50);
+      assert.equal(new Set(text.match(/number\d+/g)).size, 60, "no finding is left out");
+    }
+    assert.match(res.final, /\| `\.` \| 60 \| 60 \|/);
   });
 });

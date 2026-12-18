@@ -4,8 +4,8 @@
 /**
  * Checks the result of every optimisation batch and writes `apply-log.json` and `APPLY-REPORT.md`.
  *
- * The agent reports raw benchmark samples; this script computes the change and decides whether it is above noise. A
- * batch counts as kept only with that proof (or a hazard test), a real correctness command, and a recorded patch
+ * The samples come from run-bench.cjs (results/<batch>.bench.json), or from the agent when no such file exists. This
+ * script computes the change and decides whether it is above noise. A batch counts as kept only with that proof (or a hazard test), a real correctness command, and a recorded patch
  * whose files are exactly the files that the agent says it changed.
  */
 
@@ -28,7 +28,7 @@ const vocab = require("../lib/vocabulary.cjs");
 /** @typedef {{ proof: "benchmark"; measurement: Measured; side_effects: Measured[] } | { proof: "hazard-test"; hazard_proof: HazardProof; side_effects: Measured[] }} Proof */
 /** @typedef {{ added: boolean; location: string; description: string }} Guard */
 /** @typedef {{ batch_id: string; finding_ids: string[]; catalogue_ids: string[]; reason: string; risk_check: string }} CommonRecord */
-/** @typedef {CommonRecord & { status: "kept"; files_modified: string[]; patch: string | null; commands: string[]; guard: Guard | null } & Proof} KeptRecord */
+/** @typedef {CommonRecord & { status: "kept"; files_modified: string[]; patch: string | null; commands: string[]; guard: Guard | null; samples_from: string } & Proof} KeptRecord */
 /** @typedef {KeptRecord | (CommonRecord & { status: Exclude<Status, "kept"> })} BatchRecord */
 /** @typedef {{ version: number; plan_id: string; plan: string; summary: Record<Status | "planned" | "recorded" | "guards_added" | "gaps", number>; batches: BatchRecord[]; gaps: string[]; warnings: string[] }} ApplyLog */
 
@@ -184,6 +184,19 @@ function recordedPatch(planPath, batchId) {
 }
 
 /**
+ * The samples that run-bench.cjs wrote for the batch, or null when the agent reports its own.
+ * @param {string} planPath
+ * @param {string} batchId
+ */
+function measuredSamples(planPath, batchId) {
+  const file = path.join(path.dirname(planPath), "results", `${batchId}.bench.json`);
+  if (!fs.existsSync(file)) return null;
+  const bench = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (!isRecord(bench) || bench.batch_id !== batchId) throw new Error(`${file} is not the benchmark of ${batchId}`);
+  return bench;
+}
+
+/**
  * Checks one batch result. Collects every problem, so an agent can fix them in one pass.
  * @param {unknown} raw
  * @param {ApplyBatch} expected
@@ -197,12 +210,14 @@ function validateBatchResult(raw, expected, { planId, planPath, checkFiles, minC
   const warnings = [];
   if (!isRecord(raw)) return { errors: ["the result is not a JSON object"], warnings, record: null };
 
-  if (raw.batch_id !== expected.batch_id) errors.push(`batch_id must be "${expected.batch_id}"`);
-  if (raw.plan_id !== planId) errors.push(`plan_id must be "${planId}"`);
-  const findingIds = texts(raw.finding_ids);
+  // The plan knows the IDs. A result may repeat them, and then they must agree: a file in the wrong place shows here.
+  if (raw.batch_id !== undefined && raw.batch_id !== expected.batch_id)
+    errors.push(`batch_id must be "${expected.batch_id}"`);
+  if (raw.plan_id !== undefined && raw.plan_id !== planId) errors.push(`plan_id must be "${planId}"`);
+  const findingIds = raw.finding_ids === undefined ? expected.finding_ids : texts(raw.finding_ids);
   if (!sameSet(findingIds, expected.finding_ids))
     errors.push(`finding_ids must be exactly ${expected.finding_ids.join(", ")}`);
-  const checkIds = texts(raw.catalogue_ids);
+  const checkIds = raw.catalogue_ids === undefined ? expected.catalogue_ids : texts(raw.catalogue_ids);
   const unexpected = checkIds.filter((id) => !vocab.isValidCatalogueId(id) || !expected.catalogue_ids.includes(id));
   if (!checkIds.length || unexpected.length)
     errors.push(`catalogue_ids must come from ${expected.catalogue_ids.join(", ")}`);
@@ -233,15 +248,21 @@ function validateBatchResult(raw, expected, { planId, planPath, checkFiles, minC
     location: text(guardRaw.location),
     description: text(guardRaw.description),
   };
-  if (!guard?.added) warnings.push(`${expected.batch_id}: no regression guard was added (Part 1.13)`);
+  if (!guard?.added && !guard?.location)
+    warnings.push(
+      `${expected.batch_id}: no regression guard was added, and no existing one is named in regression_guard.location (Part 1.13)`,
+    );
 
-  const filesModified = texts(raw.files_modified).map((f) => f.replace(/^\.\//, ""));
-  if (!filesModified.length) errors.push("a kept batch lists its changed files in files_modified");
+  const recorded = checkFiles ? recordedPatch(planPath, expected.batch_id) : null;
+  const filesModified =
+    raw.files_modified === undefined && recorded
+      ? recorded.files
+      : texts(raw.files_modified).map((f) => f.replace(/^\.\//, ""));
+  if (!filesModified.length) errors.push("a kept batch changes files: none is recorded in its patch");
   const outside = filesModified.filter(
     (f) => !expected.files.includes(f) && f !== guard?.location && !TEST_OR_BENCH_FILE.test(f),
   );
   if (outside.length) errors.push(`files outside the batch, its tests and its guard changed: ${outside.join(", ")}`);
-  const recorded = checkFiles ? recordedPatch(planPath, expected.batch_id) : null;
   if (checkFiles && !recorded)
     errors.push("no patch was recorded: run snapshot.cjs --action patch when you keep a batch");
   if (recorded && !sameSet(recorded.files, filesModified))
@@ -250,9 +271,28 @@ function validateBatchResult(raw, expected, { planId, planPath, checkFiles, minC
     );
 
   try {
-    const proof = readProof(raw, checkIds, minChange);
+    const bench = measuredSamples(planPath, expected.batch_id);
+    const reported = Array.isArray(raw.side_effects) ? raw.side_effects : [];
+    const measured = Array.isArray(bench?.side_effects) ? bench.side_effects : [];
+    const evidence = bench
+      ? {
+          ...raw,
+          proof: raw.proof ?? "benchmark",
+          measurement: bench.measurement,
+          side_effects: [...measured, ...reported],
+        }
+      : raw;
+    const proof = readProof(evidence, checkIds, minChange);
     if (errors.length) return { errors, warnings, record: null };
-    const kept = { ...common, status, files_modified: filesModified, patch: recorded?.patch ?? null, commands, guard };
+    const kept = {
+      ...common,
+      status,
+      files_modified: filesModified,
+      patch: recorded?.patch ?? null,
+      commands,
+      guard,
+      samples_from: bench ? "run-bench" : "agent",
+    };
     return { errors, warnings, record: { ...kept, ...proof } };
   } catch (error) {
     errors.push(messageOf(error));
@@ -266,7 +306,7 @@ const cell = (value) => sanitize.escapeMd(sanitize.singleLine(value)).replace(/\
 /** @param {KeptRecord} b */
 function keptRow(b) {
   const files = b.files_modified.map(sanitize.codeSpan).join(", ").replace(/\|/g, "\\|");
-  const guard = b.guard?.added ? b.guard.location || "yes" : "none";
+  const guard = b.guard?.location || (b.guard?.added ? "yes" : "none");
   const proof =
     b.proof === "benchmark"
       ? [
@@ -289,7 +329,7 @@ function keptDetail(b) {
   if (b.proof === "benchmark") {
     const m = b.measurement;
     lines.push(
-      `- **Measured:** ${esc(m.metric)} ${changeText(m)} from ${m.before.length} and ${m.after.length} sample(s)`,
+      `- **Measured:** ${esc(m.metric)} ${changeText(m)} from ${m.before.length} and ${m.after.length} sample(s), ${b.samples_from === "run-bench" ? "measured by run-bench.cjs" : "as the agent reported them"}`,
     );
     lines.push(`- **Command:** ${sanitize.codeSpan(m.command)}${m.input_scale ? ` (${esc(m.input_scale)})` : ""}`);
   } else {
@@ -302,7 +342,7 @@ function keptDetail(b) {
   if (b.risk_check) lines.push(`- **Risk check:** ${esc(b.risk_check)}`);
   if (b.guard)
     lines.push(
-      `- **Regression guard:** ${b.guard.added ? `added at ${sanitize.codeSpan(b.guard.location || "the test suite")}` : "proposed"}: ${esc(b.guard.description)}`,
+      `- **Regression guard:** ${b.guard.added ? `added at ${sanitize.codeSpan(b.guard.location || "the test suite")}` : b.guard.location ? `already at ${sanitize.codeSpan(b.guard.location)}` : "proposed"}: ${esc(b.guard.description)}`,
     );
   if (b.patch) lines.push(`- **Undo:** ${sanitize.codeSpan(`git apply -R "${b.patch}"`)}`);
   lines.push(`- **Decision:** ${esc(b.reason)}`, "");
@@ -374,7 +414,7 @@ function record(opts) {
       continue;
     }
     try {
-      const raw = extractObject(fs.readFileSync(file, "utf8"), "finding_ids", "applier");
+      const raw = extractObject(fs.readFileSync(file, "utf8"), "status", "applier");
       const checked = validateBatchResult(raw, expected, context);
       gaps.push(...checked.errors.map((e) => `${expected.batch_id}: ${e}`));
       warnings.push(...checked.warnings);

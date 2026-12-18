@@ -18,6 +18,7 @@ const { cliMain, readArgs } = require("../skills/performance-audit/lib/cli.cjs")
 const ROOT = path.resolve(__dirname, "..");
 const SKILL = path.join(ROOT, "skills/performance-audit");
 const STUB = path.join(ROOT, "tests/fixtures/stub-reviewer.cjs");
+const STUB_AGENT = ["--harness", "command", "--command", `"${process.execPath}" "${STUB}" {prompt_file}`];
 
 /** @typedef {{ name: string; command: string; status: number | null; output: string }} Step */
 
@@ -48,7 +49,7 @@ function journey(out) {
   /** @param {string} name @param {string} packets @param {string} replies @param {string} marker */
   const review = (name, packets, replies, marker) =>
     step(name, "delegate/run-agents.cjs", [
-      ...["--harness", "command", "--command", `"${process.execPath}" "${STUB}" {prompt_file}`],
+      ...STUB_AGENT,
       ...["--packets", packets, "--replies", replies, "--repo", repo, "--marker", marker, "--yes"],
     ]);
 
@@ -61,33 +62,22 @@ function journey(out) {
   git("add", "-A");
   git("commit", "-qm", "import");
 
-  // Full audit: plan, review, second check, cross-unit passes, final report.
+  // Full audit: plan, review, second check, every cross-unit pass, final report.
   const audit = path.join(out, "audit");
   const at = (/** @type {string} */ rel) => path.join(audit, rel);
   fs.writeFileSync(path.join(out, "advice.txt"), step("advise", "advise.cjs", ["--repo", repo, "--request", "apply"]));
-  step("plan units", "unit-review/plan-units.cjs", ["--repo", repo, "--out", at("plan"), "--max-files", "4"]);
-  review("review units", at("plan/packets"), at("unit"), "=== REVIEW DATA ===");
-  const merge = ["--plan", at("plan/plan.json"), "--results", at("unit"), "--out", at("report"), "--repo", repo];
-  step("merge", "unit-review/merge-units.cjs", [...merge, "--check-packets", at("check")]);
-  review("second check", at("check"), at("verdicts"), "=== FINDINGS TO CHECK ===");
-  step("merge verdicts", "unit-review/merge-units.cjs", [
-    ...merge,
-    "--verdicts",
-    at("verdicts"),
-    "--sarif",
-    at("report/audit.sarif"),
-  ]);
-  const cross = ["--report", at("report/findings.json"), "--plan", at("plan/plan.json"), "--repo", repo];
-  for (const [pass, flags] of /** @type {const} */ ([
-    ["round1", []],
-    ["variants", ["--variants"]],
-  ])) {
-    step(`${pass} packets`, "unit-review/cross-unit.cjs", [...cross, ...flags, "--out", at(`${pass}/packets`)]);
-    review(`${pass} review`, at(`${pass}/packets`), at(`${pass}/replies`), "=== CROSS-UNIT DATA ===");
-    const replies = ["--packets", at(`${pass}/packets`), "--replies", at(`${pass}/replies`), "--out", at(pass)];
-    step(`${pass} merge`, "unit-review/cross-unit.cjs", [...cross, ...replies]);
-  }
-  step("final report", "unit-review/final-report.cjs", ["--out", audit, "--repo", repo]);
+  const whole = ["--repo", repo, "--out", audit, "--max-files", "4", ...STUB_AGENT];
+  step("ask before the audit", "run-audit.cjs", whole, 4);
+  step("audit", "run-audit.cjs", [...whole, "--yes"]);
+  // An interrupted audit goes on where it stopped, and changes nothing that is done.
+  const unit = fs.readdirSync(at("results")).find((f) => /^u\d+\.txt$/.test(f)) ?? "";
+  const readReports = () => ["FINAL-REPORT.md", "final.json"].map((f) => fs.readFileSync(at(f), "utf8")).join("");
+  const complete = readReports();
+  for (const lost of [path.join("results", unit), "FINAL-REPORT.md", "report"])
+    fs.rmSync(at(lost), { recursive: true });
+  step("resume the audit", "run-audit.cjs", [...whole, "--yes"]);
+  if (readReports() !== complete) throw new Error("the resumed audit has another result");
+  fs.writeFileSync(path.join(out, "status.txt"), step("status", "status.cjs", ["--out", audit, "--file", "orders.js"]));
 
   // Diff review: a change that adds a second query for each order must be blocked.
   const diff = path.join(out, "diff");
@@ -128,8 +118,8 @@ function journey(out) {
   step("apply plan", "apply/plan-apply.cjs", ["--findings", at("final.json"), "--repo", repo, "--out", apply]);
   /** @type {import("../skills/performance-audit/lib/types").ApplyPlan} */
   const plan = JSON.parse(fs.readFileSync(planFile, "utf8"));
-  /** @param {string} batch @param {string} action */
-  const snapshot = (batch, action) =>
+  /** @param {string} batch @param {string} action @param {string[]} [more] */
+  const snapshot = (batch, action, more = []) =>
     step(`${batch} ${action}`, "apply/snapshot.cjs", [
       "--plan",
       planFile,
@@ -139,40 +129,35 @@ function journey(out) {
       repo,
       "--action",
       action,
+      ...more,
     ]);
   const [first, second, third] = plan.batches;
   if (!first || !second || !third) throw new Error(`expected 3 batches, planned ${plan.batches.length}`);
   /** @param {typeof first} batch @param {object} result */
-  const record = ({ batch_id, finding_ids, catalogue_ids }, result) =>
-    fs.writeFileSync(
-      path.join(apply, "results", `${batch_id}.json`),
-      JSON.stringify({ plan_id: plan.plan_id, batch_id, finding_ids, catalogue_ids, ...result }, null, 2),
-    );
+  const record = ({ batch_id }, result) =>
+    fs.writeFileSync(path.join(apply, "results", `${batch_id}.json`), JSON.stringify(result, null, 2));
 
   snapshot(first.batch_id, "save");
-  const before = timeDedupe(repo);
+  // The old version runs from a copy, so the two can alternate.
+  const old = path.join(out, "before");
+  fs.cpSync(path.join(repo, "src"), path.join(old, "src"), { recursive: true });
   fs.writeFileSync(path.join(repo, "src/catalog.js"), FIXED_CATALOG);
-  const after = timeDedupe(repo);
+  const bench = (/** @type {string} */ dir) => `"${process.execPath}" "${path.join(out, "bench.cjs")}" "${dir}"`;
+  fs.writeFileSync(path.join(out, "bench.cjs"), BENCH);
+  step("measure", "apply/run-bench.cjs", [
+    ...["--plan", planFile, "--batch", first.batch_id, "--repo", repo, "--runs", "6"],
+    ...["--before", bench(old), "--after", bench(repo), "--same-output", "/rows=\\d+/"],
+    ...["--metric", "dedupe=/time=([0-9.]+)/ms", "--input-scale", "20,000 distinct rows"],
+  ]);
   fs.mkdirSync(path.join(repo, "test"), { recursive: true });
   fs.writeFileSync(path.join(repo, "test/catalog.test.js"), CATALOG_TEST);
   const tested = spawnSync(process.execPath, ["--test", "test/catalog.test.js"], {
     cwd: repo,
     env: withoutTestRunner(),
   });
-  snapshot(first.batch_id, "patch");
+  snapshot(first.batch_id, "patch", ["--extra", "test/catalog.test.js"]);
   record(first, {
     status: "kept",
-    proof: "benchmark",
-    files_modified: ["src/catalog.js", "test/catalog.test.js"],
-    measurement: {
-      command: "node -e <time dedupeRows on 20,000 distinct rows>",
-      metric: "dedupe time",
-      unit: "ms",
-      direction: "lower_is_better",
-      input_scale: "20,000 distinct rows",
-      before,
-      after,
-    },
     correctness: { commands: ["node --test test/catalog.test.js"], passed: tested.status === 0 },
     regression_guard: { added: true, location: "test/catalog.test.js", description: "order and first-wins behaviour" },
     reason: "Linear instead of quadratic",
@@ -180,9 +165,10 @@ function journey(out) {
 
   snapshot(second.batch_id, "save");
   fs.appendFileSync(orders, "// an attempt that did not work\n");
-  fs.appendFileSync(path.join(repo, "test/catalog.test.js"), "// and a change to a file of the kept batch\n");
   fs.writeFileSync(path.join(repo, "scratch.js"), "");
-  snapshot(second.batch_id, "restore");
+  // Someone else works in the same checkout: the revert may not touch their files.
+  fs.writeFileSync(path.join(repo, "colleague.js"), "// new work\n");
+  snapshot(second.batch_id, "restore", ["--extra", "scratch.js"]);
   record(second, { status: "reverted", reason: "The join returned items in another order" });
   record(third, { status: "deferred", reason: "The owner has to choose the cache size" });
   step("apply report", "apply/record-apply.cjs", [
@@ -197,8 +183,8 @@ function journey(out) {
   ]);
 
   const changed = git("status", "--porcelain", "--untracked-files=all").trimEnd().split("\n").sort();
-  if (changed.join() !== " M src/catalog.js,?? test/catalog.test.js")
-    throw new Error(`only the kept batch may leave changes, found: ${changed.join(", ")}`);
+  if (changed.join() !== " M src/catalog.js,?? colleague.js,?? test/catalog.test.js")
+    throw new Error(`only the kept batch and the colleague may leave changes, found: ${changed.join(", ")}`);
   git("apply", "-R", "--check", path.join(apply, "patches", `${first.batch_id}.patch`));
   fs.writeFileSync(path.join(out, "journey.json"), `${JSON.stringify(steps, null, 2)}\n`);
   return steps;
@@ -235,22 +221,13 @@ function withoutTestRunner() {
   return env;
 }
 
-/** @param {string} repo */
-function timeDedupe(repo) {
-  const script = `
-    const { dedupeRows } = require("./src/catalog");
-    const rows = Array.from({ length: 20000 }, (_, i) => ({ sku: "sku-" + i }));
-    const samples = [];
-    for (let i = 0; i < 6; i += 1) {
-      const start = process.hrtime.bigint();
-      dedupeRows(rows);
-      samples.push(Number(process.hrtime.bigint() - start) / 1e6);
-    }
-    console.log(JSON.stringify(samples.slice(1)));`;
-  /** @type {number[]} */
-  const samples = JSON.parse(execFileSync(process.execPath, ["-e", script], { cwd: repo, encoding: "utf8" }));
-  return samples;
-}
+const BENCH = `"use strict";
+const { dedupeRows } = require(process.argv[2] + "/src/catalog");
+const rows = Array.from({ length: 20000 }, (_, i) => ({ sku: "sku-" + i }));
+const start = process.hrtime.bigint();
+const found = dedupeRows(rows).length;
+console.log("time=" + Number(process.hrtime.bigint() - start) / 1e6 + " rows=" + found);
+`;
 
 const main = cliMain({
   name: "verify-app",

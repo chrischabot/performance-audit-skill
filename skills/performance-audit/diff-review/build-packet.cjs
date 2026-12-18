@@ -518,7 +518,12 @@ function renderPacket(parts) {
     vocab.CHANGE_MARKER,
     "## Performance profile",
     profile.text
-      ? `From \`${profile.path}\` (${profile.source}):\n\n${sanitize.dataBlock(profile.text)}`
+      ? `From \`${profile.path}\` (${profile.source}):\n\n${sanitize.dataBlock(
+          profileFile.focusText(
+            profile.text,
+            parts.reviewed.map((f) => f.path),
+          ),
+        )}`
       : "No `PERFORMANCE-PROFILE.md` found in this repository.",
   ];
   if (selected.context.text) sections.push(selected.context.text);

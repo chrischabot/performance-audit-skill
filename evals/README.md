@@ -38,5 +38,6 @@ node evals/run.cjs grade --out /tmp/evals --model <label>
 |---|---|---|---|---|
 | 2026-12-18 | Sub-agents of the authoring session | 9 of 9 | 0 | 0 |
 | 2026-12-18, after the outside review | The same | 9 of 9 | 0 | 0 |
+| 2026-12-18, after the first real audit | The same | 9 of 9 | 0 | 0 |
 
-Those are two single runs, and a perfect score means that these cases are a floor: they catch a prompt that got worse, and cannot show that one got better. Add a harder case when a real audit misses something.
+Those are three single runs, and a perfect score means that these cases are a floor: they catch a prompt that got worse, and cannot show that one got better. Add a harder case when a real audit misses something.

@@ -204,11 +204,20 @@ async function runAll(opts) {
         : harnesses.effortOf(opts);
   fs.writeFileSync(
     path.join(opts.replies, "run-agents.json"),
-    `${JSON.stringify({ harness: opts.harness, model: opts.model || null, effort: recordedEffort, parallel: opts.parallel, timeout: opts.timeout }, null, 2)}\n`,
+    `${JSON.stringify({ harness: opts.harness, model: opts.model || null, effort: recordedEffort, parallel: opts.parallel, timeout: opts.timeout, packets: opts.packets, only: opts.only }, null, 2)}\n`,
   );
   const queue = [...todo];
   /** @type {string[]} */
   const failed = [];
+  /** @type {number[]} */
+  const durations = [];
+  /** How far the run is. The median of the finished prompts predicts the rest. */
+  const progress = () => {
+    const left = todo.length - durations.length - failed.length;
+    const median = [...durations].sort((a, b) => a - b)[Math.floor(durations.length / 2)] ?? 0;
+    const minutes = Math.ceil((left * median) / Math.min(opts.parallel, Math.max(left, 1)) / 60);
+    return `${names.length - left - failed.length} of ${names.length}${left ? `, about ${minutes} min left` : ""}`;
+  };
   const worker = async () => {
     for (let name = queue.shift(); name; name = queue.shift()) {
       const packet = path.join(opts.packets, `${name}.md`);
@@ -248,9 +257,10 @@ async function runAll(opts) {
         }
         if (reply.text !== undefined) {
           fs.writeFileSync(path.join(opts.replies, `${name}.txt`), reply.text, { flag: "wx" });
+          durations.push(secs);
           agentProcess.log(
             opts,
-            `${name}: reply saved (${secs} s${reply.calls ? `, ${reply.calls.length} tool calls` : ""}${attempt ? `, attempt ${attempt + 1}` : ""})`,
+            `${name}: reply saved (${secs} s${reply.calls ? `, ${reply.calls.length} tool calls` : ""}${attempt ? `, attempt ${attempt + 1}` : ""}); ${progress()}`,
           );
           done = true;
         } else {

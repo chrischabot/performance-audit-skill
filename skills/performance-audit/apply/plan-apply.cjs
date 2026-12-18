@@ -49,6 +49,7 @@ const PROFILE_BYTES = 60000;
 function parseArgs(argv) {
   const args = readArgs(argv, {
     values: ["--findings", "--repo", "--out", "--min-severity", "--max-batches", "--batch-size", "--profile"],
+    lists: ["--exclude"],
     flags: ["--include-unchecked", "--include-tier4", "--include-conditional", "--allow-dirty", "--allow-stale"],
   });
   return {
@@ -61,6 +62,7 @@ function parseArgs(argv) {
     includeConditional: args.flag("--include-conditional"),
     allowDirty: args.flag("--allow-dirty"),
     allowStale: args.flag("--allow-stale"),
+    exclude: args.list("--exclude").map((p) => p.replace(/^\.\//, "").replace(/\/+$/, "")),
     maxBatches: args.integer("--max-batches", 10),
     batchSize: args.integer("--batch-size", 3),
     profile: args.value("--profile"),
@@ -103,17 +105,25 @@ const applyRank = (f) => {
 };
 
 /**
- * @param {Finding} a
- * @param {Finding} b
+ * Which findings to fix first: by rank, and among equals the ones on a hot path of the profile, because the owners
+ * have a benchmark or a budget there that can show the gain.
+ * @param {(f: Finding) => boolean} isHot
+ * @returns {(a: Finding, b: Finding) => number}
  */
-const byRank = (a, b) => applyRank(b) - applyRank(a) || (a.file < b.file ? -1 : 1);
+const byRank = (isHot) => (a, b) =>
+  vocab.SEVERITIES.indexOf(b.check?.severity || b.severity) -
+    vocab.SEVERITIES.indexOf(a.check?.severity || a.severity) ||
+  Number(isHot(b)) - Number(isHot(a)) ||
+  applyRank(b) - applyRank(a) ||
+  (a.file < b.file ? -1 : 1);
 
 /**
  * Stops on uncommitted changes or a commit that was not audited. Returns HEAD, or null outside a git checkout.
  * @param {PlanOptions} opts
  * @param {string | null} auditedCommit
+ * @param {Record<string, string> | null} auditedFiles when known, each changed file is marked, and no commit is refused
  */
-function checkRepoState(opts, auditedCommit) {
+function checkRepoState(opts, auditedCommit, auditedFiles) {
   let head;
   let status;
   try {
@@ -131,11 +141,39 @@ function checkRepoState(opts, auditedCommit) {
         .map((l) => l.slice(3))
         .join(", ")}); commit or stash them first, or pass --allow-dirty`,
     );
-  if (auditedCommit && auditedCommit !== head && !opts.allowStale)
+  if (auditedCommit && auditedCommit !== head && !opts.allowStale && !auditedFiles)
     throw new Error(
       `audited commit ${auditedCommit.slice(0, 12)} differs from repository HEAD ${head.slice(0, 12)}; re-audit or pass --allow-stale`,
     );
   return head;
+}
+
+/**
+ * The git blob IDs of the audited files, from the baseline that final-report.cjs and merge-units.cjs write beside their
+ * findings; null when there is none.
+ * @param {string} findingsFile
+ * @returns {Record<string, string> | null}
+ */
+function auditedBlobs(findingsFile) {
+  const file = path.join(path.dirname(path.resolve(findingsFile)), "baseline.json");
+  if (!fs.existsSync(file)) return null;
+  const { files } = JSON.parse(fs.readFileSync(file, "utf8"));
+  return files && typeof files === "object" && Object.keys(files).length ? files : null;
+}
+
+/**
+ * Whether a file has other content than the reviewer read.
+ * @param {string} repo
+ * @param {string} rel
+ * @param {Record<string, string> | null} blobs
+ */
+function changedSinceAudit(repo, rel, blobs) {
+  const audited = blobs?.[rel];
+  if (!audited) return false;
+  const full = path.join(repo, rel);
+  if (!fs.existsSync(full)) return true;
+  const data = fs.readFileSync(full);
+  return crypto.createHash("sha1").update(`blob ${data.length}\0`).update(data).digest("hex") !== audited;
 }
 
 /**
@@ -144,6 +182,10 @@ function checkRepoState(opts, auditedCommit) {
  * @param {PlanOptions} opts
  */
 function skipReason(f, opts) {
+  const excluded = opts.exclude.find(
+    (p) => f.file === p || f.file.startsWith(p.endsWith("*") ? p.slice(0, -1) : `${p}/`),
+  );
+  if (excluded) return `left out with --exclude ${excluded}`;
   if (f.status && f.status !== "confirmed") return `status is ${f.status}`;
   if (f.check) {
     const { verdict } = f.check;
@@ -169,8 +211,9 @@ function skipReason(f, opts) {
  * @param {IdentifiedFinding[]} eligible
  * @param {RootCauseGroup[]} groups
  * @param {number} batchSize
+ * @param {(a: Finding, b: Finding) => number} order
  */
-function makeBatches(eligible, groups, batchSize) {
+function makeBatches(eligible, groups, batchSize, order) {
   const left = new Map(eligible.map((f) => [f.id, f]));
   /** @type {{ rootCause: string | null; findings: IdentifiedFinding[] }[]} */
   const sets = [];
@@ -190,7 +233,7 @@ function makeBatches(eligible, groups, batchSize) {
 
   return sets
     .flatMap(({ rootCause, findings }) => {
-      const sorted = [...findings].sort(byRank);
+      const sorted = [...findings].sort(order);
       const slices = [];
       for (let i = 0; i < sorted.length; i += batchSize)
         slices.push({ rootCause, findings: sorted.slice(i, i + batchSize) });
@@ -200,13 +243,14 @@ function makeBatches(eligible, groups, batchSize) {
       const [top] = findings;
       return top ? [{ rootCause, top, findings, files: [...new Set(findings.map((f) => f.file))] }] : [];
     })
-    .sort((a, b) => byRank(a.top, b.top));
+    .sort((a, b) => order(a.top, b.top));
 }
 
 /** @param {PlanOptions} opts */
 function build(opts) {
   const input = loadAuditInput(opts.findings);
-  const head = checkRepoState(opts, input.commit);
+  const blobs = auditedBlobs(opts.findings);
+  const head = checkRepoState(opts, input.commit, blobs);
   /** @type {IdentifiedFinding[]} */
   const eligible = [];
   /** @type {Skipped} */
@@ -218,13 +262,6 @@ function build(opts) {
     else eligible.push({ ...f, id, impact_tier: effectiveTier(f) });
   }
 
-  const all = makeBatches(eligible, input.groups, opts.batchSize);
-  for (const f of all.slice(opts.maxBatches).flatMap((b) => b.findings))
-    skipped.push({ id: f.id, title: f.title, reason: `over --max-batches limit (${opts.maxBatches})` });
-  const batches = all
-    .slice(0, opts.maxBatches)
-    .map((b, i) => ({ ...b, batchId: `a${String(i + 1).padStart(3, "0")}` }));
-
   const listed = repoFiles.listFiles(opts.repo).files;
   const tools = measurementTools.detectMeasurementTools(opts.repo, listed);
   const profilePath = opts.profile || profileFile.findProfilePath(listed);
@@ -232,6 +269,18 @@ function build(opts) {
   if (opts.profile) profileText = fs.readFileSync(path.resolve(opts.repo, opts.profile), "utf8");
   else if (profilePath)
     profileText = targetFiles.readTarget(opts.repo, profilePath, { maxBytes: PROFILE_BYTES }).text ?? null;
+  const hotPaths = profileFile.parseProfile(profileText ?? "").hotPaths.flatMap((hp) => hp.paths);
+  /** @param {Finding} f */
+  const isHot = (f) => hotPaths.some((p) => p.test(f.file));
+
+  const all = makeBatches(eligible, input.groups, opts.batchSize, byRank(isHot));
+  for (const f of all.slice(opts.maxBatches).flatMap((b) => b.findings))
+    skipped.push({ id: f.id, title: f.title, reason: `over --max-batches limit (${opts.maxBatches})` });
+  const batches = all.slice(0, opts.maxBatches).map((b, i) => ({
+    ...b,
+    batchId: `a${String(i + 1).padStart(3, "0")}`,
+    changed: b.files.filter((f) => changedSinceAudit(opts.repo, f, blobs)),
+  }));
 
   const planId = crypto
     .createHash("sha256")
@@ -245,6 +294,14 @@ function build(opts) {
   });
   fs.mkdirSync(path.join(opts.out, "packets"), { recursive: true });
   fs.mkdirSync(path.join(opts.out, "results"), { recursive: true });
+  // One agent usually works through every batch: it reads the instructions once, and not again in each packet.
+  const guide = path.join(opts.out, "INSTRUCTIONS.md");
+  const profileSection = profileText
+    ? `From \`${profilePath}\`:\n\n${sanitize.dataBlock(profileText)}`
+    : "No `PERFORMANCE-PROFILE.md` found.";
+  fs.writeFileSync(guide, `${instructions.trim()}\n\n${APPLY_MARKER}\n\n## Performance profile\n\n${profileSection}\n`);
+  /** @param {string[]} files */
+  const hot = (files) => profileFile.focusProfile(profileText ?? "", files).matched;
   for (const b of batches) {
     const findingsJson = JSON.stringify(b.findings, null, 2);
     const fence = sanitize.fenceFor(findingsJson);
@@ -252,7 +309,7 @@ function build(opts) {
     const snapshotCommand = (action) =>
       `\`node "$SKILL_DIR/apply/snapshot.cjs" --plan "${planFile}" --batch ${b.batchId} --repo "${opts.repo}" --action ${action}\``;
     const packet = [
-      instructions.trim(),
+      `Do this batch as \`${guide}\` says. Read that file once, before your first batch: it also has the performance profile.`,
       APPLY_MARKER,
       `## Batch \`${b.batchId}\``,
       [
@@ -260,8 +317,17 @@ function build(opts) {
         `- Target file(s): ${b.files.map(sanitize.codeSpan).join(", ")}`,
         ...(b.rootCause ? [`- Shared root cause: ${sanitize.singleLine(b.rootCause)}`] : []),
         `- Priority tier: \`${b.top.impact_tier}\` | Top severity: \`${b.top.check?.severity || b.top.severity}\``,
+        ...(hot(b.files).length
+          ? [`- Hot paths of the profile: ${hot(b.files).map(sanitize.singleLine).join("; ")}`]
+          : []),
         `- Check IDs: ${[...new Set(b.findings.map((f) => f.catalogue_id))].map(sanitize.codeSpan).join(", ")}`,
+        ...(b.changed.length
+          ? [
+              `- Changed since the audit: ${b.changed.map(sanitize.codeSpan).join(", ")}. The line numbers can be wrong, and the problem can be gone: read the code first`,
+            ]
+          : []),
         `- Before editing: ${snapshotCommand("save")}`,
+        `- To measure: \`node "$SKILL_DIR/apply/run-bench.cjs" --plan "${planFile}" --batch ${b.batchId} --repo "${opts.repo}" --before "<old version>" --after "<new version>"\``,
         `- To revert: ${snapshotCommand("restore")}`,
         `- To keep: ${snapshotCommand("patch")}`,
         `- Detected test/benchmark tooling: ${tools.tools.join(", ") || "none: write a minimal reproducible local benchmark (Part 1.2)"}`,
@@ -269,10 +335,6 @@ function build(opts) {
           ? [`- Existing benchmark files: ${tools.benchFiles.map(sanitize.codeSpan).join(", ")}`]
           : []),
       ].join("\n"),
-      "## Performance profile",
-      profileText
-        ? `From \`${profilePath}\`:\n\n${sanitize.dataBlock(profileText)}`
-        : "No `PERFORMANCE-PROFILE.md` found.",
       "## Findings in this batch",
       `${fence}json\n${findingsJson}\n${fence}`,
       vocab.endMarker(APPLY_MARKER),
@@ -303,6 +365,7 @@ function build(opts) {
     batches: batches.map((b) => ({
       batch_id: b.batchId,
       files: b.files,
+      ...(b.changed.length ? { changed_since_audit: b.changed } : {}),
       ...(b.rootCause ? { root_cause: b.rootCause } : {}),
       top_tier: b.top.impact_tier,
       top_severity: b.top.check?.severity || b.top.severity,
@@ -319,7 +382,7 @@ function build(opts) {
 const main = cliMain({
   name: "plan-apply",
   usage:
-    "Usage: node plan-apply.cjs --findings <final.json|findings.json> --repo <dir> --out <dir> [--min-severity medium] [--include-unchecked] [--include-tier4] [--include-conditional] [--allow-dirty] [--allow-stale] [--max-batches 10] [--batch-size 3] [--profile <file>]",
+    "Usage: node plan-apply.cjs --findings <final.json|findings.json> --repo <dir> --out <dir> [--min-severity medium] [--include-unchecked] [--include-tier4] [--include-conditional] [--exclude <path>]... [--allow-dirty] [--allow-stale] [--max-batches 10] [--batch-size 3] [--profile <file>]",
   parse: parseArgs,
   run(opts) {
     const { exit, plan } = build(opts);
@@ -328,7 +391,7 @@ const main = cliMain({
       return exit;
     }
     process.stdout.write(
-      `plan-apply: ${plan.batches.length} ordered batch packet(s) (${plan.summary.planned_findings} finding(s), ${plan.summary.skipped} skipped) in ${opts.out}\nnext: for each batch in order run snapshot.cjs --action save, do the work and add the regression guard, run snapshot.cjs --action patch (kept) or restore (reverted), then save results/<batch_id>.json; finish with apply/record-apply.cjs\n`,
+      `plan-apply: ${plan.batches.length} ordered batch packet(s) (${plan.summary.planned_findings} finding(s), ${plan.summary.skipped} skipped) in ${opts.out}\nnext: follow ${path.join(opts.out, "INSTRUCTIONS.md")} for each batch in order; finish with apply/record-apply.cjs\n`,
     );
     return exit;
   },

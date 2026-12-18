@@ -410,10 +410,19 @@ describe("apply pipeline: plan-apply, snapshot, and record-apply", () => {
       );
       fs.writeFileSync(path.join(repo, "shared.js"), "export const v = 999; // broken batch a002\n");
       fs.writeFileSync(path.join(repo, "scratch.bench.js"), "// temporary scratch\n");
-      assert.equal(
-        runCli("snapshot.cjs", ["--plan", planPath, "--batch", "a002", "--repo", repo, "--action", "restore"]).status,
-        0,
-      );
+      // Another agent works in the same checkout while the batch runs.
+      fs.writeFileSync(path.join(repo, "other.js"), "export const o = 1; // not this batch\n");
+      fs.writeFileSync(path.join(repo, "new-feature.js"), "// not this batch\n");
+      const restore = ["--plan", planPath, "--batch", "a002", "--repo", repo, "--action", "restore"];
+      const built = new Date(1000);
+      assert.equal(runCli("snapshot.cjs", [...restore, "--extra", "scratch.bench.js"]).status, 0);
+      fs.utimesSync(path.join(repo, "shared.js"), built, built);
+      assert.equal(runCli("snapshot.cjs", restore).status, 0);
+      assert.equal(fs.statSync(path.join(repo, "shared.js")).mtimeMs, 1000, "an unchanged file is not built again");
+      assert.match(fs.readFileSync(path.join(repo, "other.js"), "utf8"), /not this batch/);
+      assert.ok(fs.existsSync(path.join(repo, "new-feature.js")), "new files of others stay");
+      git(repo, ["checkout", "--", "other.js"]);
+      fs.rmSync(path.join(repo, "new-feature.js"));
 
       // CRITICAL CHECK (C6): shared.js MUST still contain batch a001's kept win, and scratch.bench.js MUST be deleted!
       assert.equal(
@@ -614,6 +623,57 @@ describe("apply pipeline: plan-apply, snapshot, and record-apply", () => {
         ["leak", "quadratic", "queries", "presize", "compiler"],
       );
       assert.equal(plan.batches.at(-1).top_tier, "tier-3-large-percent");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves out what others own, puts hot paths first, and marks files that changed since the audit", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "perf-apply-own-"));
+    try {
+      const repo = path.join(dir, "repo");
+      fs.mkdirSync(repo);
+      const names = ["area/cold.js", "area/hot.js", "theirs/x.js", "area/HillsA.js"];
+      const blobs = {};
+      git(repo, ["init", "-q", "-b", "main"]);
+      for (const name of names) {
+        fs.mkdirSync(path.dirname(path.join(repo, name)), { recursive: true });
+        fs.writeFileSync(path.join(repo, name), `// ${name}\n`);
+        blobs[name] = git(repo, ["hash-object", name]).trim();
+      }
+      git(repo, ["add", "-A"]);
+      git(repo, ["-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "x"]);
+      const findings = names.map((file) => ({
+        ...{ id: file, title: file, severity: "high", confidence: "high", catalogue_id: "2.2", category: "c", file },
+        ...{ line: 1, evidence: "e", expected_gain: "g", risk: "r", check: { verdict: "confirmed", severity: "high" } },
+      }));
+      fs.writeFileSync(path.join(dir, "final.json"), JSON.stringify({ commit: "0".repeat(40), findings }));
+      fs.writeFileSync(
+        path.join(dir, "baseline.json"),
+        JSON.stringify({ files: { ...blobs, "area/hot.js": "1".repeat(40) } }),
+      );
+      fs.writeFileSync(path.join(dir, "profile.md"), "## Hot paths\n### HP1 Hot\n- paths: `area/hot.js`\n");
+      const args = ["--findings", path.join(dir, "final.json"), "--repo", repo, "--out", path.join(dir, "o")];
+      const more = ["--profile", path.join(dir, "profile.md"), "--exclude", "theirs", "--exclude", "area/Hills*"];
+      const { plan } = planApply.build(planApply.parseArgs([...args, ...more]));
+      assert.deepEqual(
+        plan.batches.map((b) => [b.files[0], b.changed_since_audit]),
+        [
+          ["area/hot.js", ["area/hot.js"]],
+          ["area/cold.js", undefined],
+        ],
+      );
+      assert.deepEqual(plan.skipped.map((s) => s.reason).sort(), [
+        "left out with --exclude area/Hills*",
+        "left out with --exclude theirs",
+      ]);
+      assert.match(
+        fs.readFileSync(path.join(dir, "o/packets/a001.md"), "utf8"),
+        /Changed since the audit: `area\/hot\.js`/,
+      );
+      // Without the baseline nobody can tell which files changed, so another commit stops the plan.
+      fs.rmSync(path.join(dir, "baseline.json"));
+      assert.throws(() => planApply.build(planApply.parseArgs(args)), /differs from repository HEAD/);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

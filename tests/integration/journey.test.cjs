@@ -14,6 +14,8 @@ const REPORTS = {
   "unit-report.md": "audit/report/report.md",
   "final-report.md": "audit/FINAL-REPORT.md",
   "diff-comment.md": "diff/comment.md",
+  "status.txt": "status.txt",
+  "apply-instructions.md": "apply/INSTRUCTIONS.md",
   "apply-packet-a001.md": "apply/packets/a001.md",
   "apply-report.md": "apply/APPLY-REPORT.md",
 };
@@ -30,11 +32,9 @@ describe("the whole skill on one repository", () => {
         .replaceAll(out, "<out>")
         .replaceAll(planId, "<plan-id>")
         .replace(/\b[0-9a-f]{40}\b/g, "<commit>")
+        .replaceAll(process.execPath, "<node>")
         .replace(/[\d.]+ ms \|/g, "<time> ms |")
-        .replace(
-          /dedupe time [\d.]+ -> [\d.]+ ms \(-9\d\.\d%, p=[\d.]+\)/,
-          "dedupe time <before> -> <after> ms (<change>)",
-        )
+        .replace(/dedupe [\d.]+ -> [\d.]+ ms \(-9\d\.\d%, p=[\d.]+\)/, "dedupe <before> -> <after> ms (<change>)")
         .replace(/-9\d\.\d%/g, "<change>");
     for (const [golden, artifact] of Object.entries(REPORTS)) {
       const actual = stable(fs.readFileSync(path.join(out, artifact), "utf8"));
@@ -45,6 +45,6 @@ describe("the whole skill on one repository", () => {
       }
       assert.equal(actual, fs.readFileSync(file, "utf8"), golden);
     }
-    assert.equal(steps.length, 22);
+    assert.equal(steps.length, 15);
   });
 });

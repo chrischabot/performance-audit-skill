@@ -69,10 +69,12 @@ describe("perf-classes check integrity and selection", () => {
     assert.match(ord, /\[2\.2\] Accidentally quadratic patterns/);
     assert.match(ord, /\[3\.2\] Unbounded buffers and queues/);
     assert.match(ord, /\[14\.3\] Duplicate work within a request/);
-    assert.match(ord, /## Full check index \(Parts 1–14\)/);
+    assert.match(ord, /## Index of the other checks/);
+    const index = ord.slice(ord.indexOf("## Index of the other checks"));
+    assert.doesNotMatch(index, /`2\.2`/, "a check that the packet prints in full is not listed again");
+    assert.match(index, /`2\.13`/, "a check that is printed only on a signal is listed");
     assert.match(ord, /`1\.1`/);
     assert.match(ord, /`10\.17`/);
-    assert.match(ord, /`14\.8`/);
     assert.doesNotMatch(ord, /^Signals:/m);
 
     const hot = classes.render(classes.HOTPATH, SKILL_DIR);
