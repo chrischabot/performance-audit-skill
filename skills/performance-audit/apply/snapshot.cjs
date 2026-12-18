@@ -22,7 +22,7 @@ const { gitTarget, rethrowRefused } = require("../lib/safe-git.cjs");
 /** @typedef {{ kind: "absent" } | { kind: "file"; sha256: string; mode: number } | { kind: "link"; target: string } | { kind: "other" }} Entry */
 /** @typedef {Entry & { backup?: string }} SavedEntry */
 /** @typedef {{ head: string | null; index: string | null; dirty: string[]; untracked: string[] }} GitState */
-/** @typedef {{ version: 2; plan_id: string | null; batch_id: string; saved_at: string; is_git: boolean; head: string | null; has_index: boolean; batch_files?: string[]; files: Record<string, SavedEntry> }} Manifest */
+/** @typedef {{ version: 2; plan_id: string | null; batch_id: string; saved_at: string; is_git: boolean; head: string | null; has_index: boolean; batch_files: string[]; files: Record<string, SavedEntry> }} Manifest */
 /** @typedef {{ plan: string; batch: string; repo: string; extra: string[]; all?: boolean }} SnapshotOptions */
 
 const ACTIONS = /** @type {const} */ (["save", "restore", "patch"]);
@@ -201,7 +201,13 @@ function readManifest(opts) {
   const file = path.join(snapshotDir(opts), "manifest.json");
   if (!fs.existsSync(file))
     throw new Error(`no saved snapshot for batch "${opts.batch}": run --action save before editing`);
-  return JSON.parse(fs.readFileSync(file, "utf8"));
+  const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+  // Older versions did not record which files belong to the batch, so a restore would change nothing and look done.
+  if (manifest?.version !== 2 || !Array.isArray(manifest.batch_files))
+    throw new Error(
+      `an older version of this skill saved batch "${opts.batch}", and this one cannot restore it. ${file} names the saved copy of each file: copy back only the files of this batch`,
+    );
+  return manifest;
 }
 
 /**
@@ -240,7 +246,7 @@ function removeEmptyParents(repo, rel) {
  * @param {Manifest} manifest
  */
 function batchScope(opts, manifest) {
-  const own = new Set([...(manifest.batch_files ?? []), ...opts.extra.map((f) => safePath(opts.repo, f))]);
+  const own = new Set([...manifest.batch_files, ...opts.extra.map((f) => safePath(opts.repo, f))]);
   const state = manifest.is_git ? gitState(opts.repo) : null;
   const seen = new Set([...Object.keys(manifest.files), ...(state?.dirty ?? []), ...(state?.untracked ?? [])]);
   const others = [...seen].filter((rel) => {

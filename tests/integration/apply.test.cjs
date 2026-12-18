@@ -597,6 +597,30 @@ describe("apply pipeline: plan-apply, snapshot, and record-apply", () => {
     }
   });
 
+  it("refuses a snapshot that an older version saved, instead of restoring nothing and looking done", () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "perf-apply-old-"));
+    try {
+      const planPath = path.join(repo, "out", "apply-plan.json");
+      const saved = path.join(repo, "out", "snapshots", "a001", "manifest.json");
+      fs.mkdirSync(path.dirname(saved), { recursive: true });
+      fs.writeFileSync(planPath, JSON.stringify({ batches: [{ batch_id: "a001", files: ["a.js"] }] }));
+      const args = ["--plan", planPath, "--batch", "a001", "--repo", repo, "--action"];
+      for (const old of [
+        { version: 1, files: {} },
+        { version: 2, is_git: false, head: null, has_index: false, files: {} },
+      ]) {
+        fs.writeFileSync(saved, JSON.stringify(old));
+        for (const action of ["restore", "patch"]) {
+          const res = runCli("snapshot.cjs", [...args, action]);
+          assert.equal(res.status, 2, res.stdout);
+          assert.match(res.stderr, /older version of this skill saved batch "a001"/);
+        }
+      }
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
   it("plans by severity first and leverage second, and treats compiler settings as tier 3", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "perf-apply-order-"));
     try {
